@@ -161,6 +161,7 @@ private slots:
   void onSettingsLoginRequested(const QString &robotType);
   void onSettingsLogoutRequested();
   void onCommonCommandRequested(int commandType, int param);
+  void onRulesetRequested(const QString &id);
 
   // --- AR 系统槽函数 ---
   void onARInitializationCompleted(bool success, const QString &message);

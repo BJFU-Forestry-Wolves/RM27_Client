@@ -6,6 +6,22 @@ class TestExchangeCommandPolicy : public QObject {
   Q_OBJECT
 
 private slots:
+  void testRulesetExchangePolicy() {
+    using RM::LogicalRole;
+    using RM::RulesetId;
+    using RM::ExchangeCommandPolicy::isValidRequest;
+    const auto three = RulesetId::Rmul2027_3v3;
+    QVERIFY(isValidRequest(three, LogicalRole::Infantry, 1, 10, true, 10));
+    QVERIFY(isValidRequest(three, LogicalRole::Heavy, 2, 1, true, 10));
+    QVERIFY(!isValidRequest(three, LogicalRole::Infantry, 1, 11, true, 100));
+    QVERIFY(!isValidRequest(three, LogicalRole::Heavy, 2, 2, true, 19));
+    QVERIFY(!isValidRequest(three, LogicalRole::Heavy, 2, 1, false, 10));
+    QVERIFY(!isValidRequest(three, LogicalRole::Heavy, 6, 60, true, 1000));
+    QVERIFY(!isValidRequest(three, LogicalRole::Sentry, 1, 10, true, 1000));
+    QVERIFY(!isValidRequest(RulesetId::Rmul2027_1v1, LogicalRole::Infantry, 1, 10, true, 1000));
+    QVERIFY(isValidRequest(RulesetId::Rmuc2026, LogicalRole::Unknown, 1, 100, false, 0));
+  }
+
   void testProtocolFlagsAloneControlPanelAvailability() {
     QVERIFY(RM::ExchangeCommandPolicy::canOpenRemoteExchange(true, false));
     QVERIFY(RM::ExchangeCommandPolicy::canOpenRemoteExchange(false, true));

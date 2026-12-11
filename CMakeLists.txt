@@ -336,6 +336,7 @@ set(SOURCES
     src/core/MapCoordinateMapper.cpp
     src/core/RulesetProfile.cpp
     src/core/Rmul2027Models.cpp
+    src/core/MatchStateView.cpp
     src/core/ThreatRanker.cpp
     src/core/TacticalAnalyzer.cpp
     src/core/ExecutionFusion.cpp
@@ -392,6 +393,7 @@ set(HEADERS
     src/core/MapCoordinateMapper.h
     src/core/RulesetProfile.h
     src/core/Rmul2027Models.h
+    src/core/MatchStateView.h
     src/core/ThreatRanker.h
     src/core/TacticalAnalyzer.h
     src/core/ExecutionFusion.h

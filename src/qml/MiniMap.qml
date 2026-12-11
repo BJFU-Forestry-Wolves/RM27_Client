@@ -18,6 +18,7 @@ Item {
     // gameData 由 MainWindow 注入，小地图统一从这里读取比赛状态。
     // qmllint disable unqualified
     readonly property var gameDataContext: typeof gameData !== "undefined" ? gameData : null
+    readonly property var matchView: typeof matchStateView !== "undefined" ? matchStateView : null
     // qmllint enable unqualified
 
     // --- 逻辑状态 ---
@@ -37,7 +38,7 @@ Item {
 
     // --- 动画与缩放常量 ---
     property int remainTime: gameDataContext && gameDataContext.remainTime !== undefined ? Number(gameDataContext.remainTime) : 0 // 剩余时间（秒）
-    property int escapeTime: 420 - remainTime                     // 游戏时间（秒）
+    property int escapeTime: (matchView ? matchView.matchDurationSec : 420) - remainTime
     property real breathPhase: 0.0               // 呼吸动画相位
     property real autoRotation: 0.0              // 自动旋转角度
     readonly property real breathFactor: 1.0 + 0.2 * Math.sin(breathPhase) // 呼吸缩放系数
@@ -709,11 +710,68 @@ Item {
         id: mapMouseArea
 
         anchors.fill: parent
-        enabled: root.clickEnabled
+        enabled: root.clickEnabled && (!root.matchView || !root.matchView.isRmul2027)
         onPressed: mouse => {
             root.normX = mouse.x / mapMouseArea.width;
             root.normY = mouse.y / mapMouseArea.height;
             root.mapClicked(Math.max(0, Math.min(1, root.normX)), Math.max(0, Math.min(1, root.normY)));
+        }
+    }
+
+    Loader {
+        anchors.fill: parent
+        z: 100
+        active: !!root.matchView && root.matchView.isRmul2027
+        sourceComponent: Rectangle {
+            id: rmulField
+            readonly property var view: root.matchView
+            color: "#141921"
+            Rectangle {
+                id: fieldDiagram
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 12, height * rmulField.view.field.width / rmulField.view.field.height)
+                height: Math.min(parent.height - 26, (parent.width - 12) * rmulField.view.field.height / rmulField.view.field.width)
+                color: "#252f3d"
+                border.color: "#78889d"
+                Row {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    visible: rmulField.view.isRmul3v3
+                    Repeater {
+                        model: ["红高地", "中央", "蓝高地"]
+                        delegate: Rectangle {
+                            id: region
+                            required property int index
+                            required property string modelData
+                            width: parent.width / 3
+                            height: parent.height
+                            color: ["#56363d", "#333e4b", "#2e4460"][index]
+                            Text {
+                                anchors.centerIn: parent
+                                text: region.modelData
+                                color: "white"
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    readonly property var position: rmulField.view.position
+                    visible: typeof position.x === "number" && typeof position.y === "number"
+                    width: 8
+                    height: 8
+                    radius: 4
+                    x: visible ? position.x * (fieldDiagram.width - width) : 0
+                    y: visible ? position.y * (fieldDiagram.height - height) : 0
+                    color: "#d2ff9b"
+                    border.color: "#192412"
+                }
+            }
+            Text {
+                anchors.bottom: parent.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: "#d2dce8"
+                text: rmulField.view.field.width + " × " + rmulField.view.field.height + " m · 区域示意"
+            }
         }
     }
 

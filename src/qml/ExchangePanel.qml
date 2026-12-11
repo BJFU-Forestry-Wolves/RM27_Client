@@ -35,6 +35,7 @@ Rectangle {
     // gameData 由 MainWindow 注入 QML 上下文，统一在面板入口适配。
     // qmllint disable unqualified
     readonly property var gameDataContext: typeof gameData !== "undefined" ? gameData : null
+    readonly property var matchView: typeof matchStateView !== "undefined" ? matchStateView : null
     // qmllint enable unqualified
 
 
@@ -106,20 +107,58 @@ Rectangle {
     readonly property int ammo42mmCost: 150
 
     // 经济/规则统一开关
-    readonly property bool enableHealthExchange: root.canRemoteHeal
+    readonly property bool legacyExchange: !matchView || !matchView.isRmul2027
+    readonly property bool enableHealthExchange: root.legacyExchange && root.canRemoteHeal
                                           && root.currentTeamEconomy >= root.healthCost
-    readonly property bool enable17mmExchange: root.is17mmEnabled
+    readonly property bool enable17mmExchange: root.legacyExchange && root.is17mmEnabled
                                           && root.canRemoteAmmo
                                           && root.currentTeamEconomy >= root.ammo17mmCost
                                           && (!root.gameDataContext
                                               || root.gameDataContext.ammo17mmExchangeCount < root.ammo17mmLimit)
-    readonly property bool enable42mmExchange: root.is42mmEnabled
+    readonly property bool enable42mmExchange: root.legacyExchange && root.is42mmEnabled
                                           && root.canRemoteAmmo
                                           && root.currentTeamEconomy >= root.ammo42mmCost
                                           && (!root.gameDataContext
                                               || root.gameDataContext.ammo42mmExchangeCount < root.ammo42mmLimit)
 
     property bool isVisible:true
+
+    Rectangle {
+        anchors.fill: parent
+        visible: !root.legacyExchange
+        color: "#d9232931"
+        radius: root.radius
+        border.color: "#5e6978"
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 12
+            Text {
+                Layout.fillWidth: true
+                color: "white"
+                font.bold: true
+                text: root.matchView && root.matchView.isRmul3v3 ? "3V3 补给兑换" : "1V1 禁用兑换"
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!root.matchView && root.matchView.isRmul3v3
+                color: "#d6dfec"
+                wrapMode: Text.WordWrap
+                text: "需激活己方补给区。每 10 金币可换 10 发 17mm 或 1 发 42mm。"
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!root.matchView && root.matchView.isRmul3v3
+                color: "#d6dfec"
+                wrapMode: Text.WordWrap
+                text: {
+                    const tx = root.matchView ? root.matchView.transactionStatus : ({})
+                    const balance = typeof tx.balance === "number" ? tx.balance : "—"
+                    return "余额 " + balance + " · " +
+                           (tx.state === "awaitingAuthority" ? "等待裁判确认" : "补给区激活状态未知")
+                }
+            }
+        }
+    }
 
     //----------------------3.函数------------------------------
     // 统一打开确认弹窗的方法
@@ -162,6 +201,8 @@ Rectangle {
 
     //发送消息
     function commitCurrentTransaction() {
+        if (!root.legacyExchange)
+            return false
         var cmd = buildCommonCommandByTransaction()
         if (!cmd) {
             console.warn("[ExchangePanel] invalid transaction type:", root.currentTransactionType)
@@ -206,7 +247,7 @@ Rectangle {
         border.color: "#4A4F57"
         border.width: 1
         radius: root.radius
-        visible: root.isVisible
+        visible: root.isVisible && root.legacyExchange
 
         ColumnLayout {
             id: columnLayout

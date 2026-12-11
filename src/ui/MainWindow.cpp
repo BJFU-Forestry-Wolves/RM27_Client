@@ -52,6 +52,7 @@
 #include "../core/DataFreshnessGuard.h"
 #include "../core/ExecutionFusion.h"
 #include "../core/MapCoordinateMapper.h"
+#include "../core/MatchStateView.h"
 #include "../core/ThreatRanker.h"
 #include "../devhooks/ClientDevHooks.h"
 #include "../network/MqttClient.h"
@@ -672,6 +673,38 @@ void MainWindow::initializeCore() {
 
   // 初始化网络管理器
   m_networkManager = new NetworkManager(m_gameData, this);
+  connect(m_networkManager, &NetworkManager::rulesetIdChanged, this,
+          [this](RM::RulesetId id) {
+            m_gameData->applyRuleset(id);
+            if (m_gameData->matchStateView()->isRmul1v1() && m_tacticalMode)
+              applyTacticalMode(false);
+            if (m_qmlExchangePanel) {
+              m_qmlExchangePanel->hide();
+              m_qmlExchangePanel->deleteLater();
+              m_qmlExchangePanel = nullptr;
+            }
+            if (m_gameData->matchStateView()->isRmul2027() && m_gameResultWidget)
+              m_gameResultWidget->hide();
+            updateHeroVideoWidgetGeometry();
+            updateDeployModePanelGeometry();
+            updateSiloPanelVisibility();
+            syncSettingsPanelState();
+          });
+  connect(m_networkManager, &NetworkManager::refereeConnectionChanged, this,
+          [this](bool connected) {
+            if (!connected && m_gameData->matchStateView()->isRmul2027())
+              m_gameData->applyRuleset(m_networkManager->rulesetId());
+            syncSettingsPanelState();
+          });
+  connect(m_networkManager, &NetworkManager::competitionMessageReceived, this,
+          [this](const QString &, const RM::ProtocolAdapter2027::Downlink &message) {
+            const int robotId = m_gameData->getMyRobotId();
+            const auto team = robotId >= 100 ? RM::Team::Blue :
+                              robotId > 0 ? RM::Team::Red : RM::Team::None;
+            m_gameData->matchStateView()->consumeDownlink(
+                message, team, m_networkManager->currentCompetitionRole(),
+                std::chrono::steady_clock::now());
+          });
   connect(m_networkManager, &NetworkManager::competitionInputReset, this,
           [this] { resetKeyboardMouseControlState(false); });
   m_networkManager->setCompetitionInputFocused(isActiveWindow());
@@ -992,7 +1025,8 @@ void MainWindow::setupConnections() {
           });
   connect(m_gameData, &GameData::dartMessageTriggered, this,
           [this]() {
-            if (!m_qmlEventMessagePanel) {
+            if (!m_qmlEventMessagePanel ||
+                !RM::rulesetProfile(m_gameData->matchStateView()->ruleset()).features.dart) {
               return;
             }
 
@@ -1109,12 +1143,15 @@ void MainWindow::setupConnections() {
   // --- 网络调试日志 ---
   connect(m_gameData, &GameData::airSupportStarted, this,
           [this](bool isRedTeam) {
-            if (m_battleMessage) {
+            if (m_battleMessage &&
+                RM::rulesetProfile(m_gameData->matchStateView()->ruleset()).features.airSupport) {
               m_battleMessage->showAirSupportStarted(isRedTeam);
             }
           });
   connect(m_gameData, &GameData::airSupportTargetingStateChanged, this,
           [this](bool targeted) {
+            if (!RM::rulesetProfile(m_gameData->matchStateView()->ruleset()).features.airSupport)
+              return;
             if (targeted) {
               playSoundFromResourceFolder(
                   QStringLiteral("air_support_laser_targeted.mp3"));
@@ -1254,6 +1291,8 @@ void MainWindow::setupConnections() {
     m_videoConnectionTimer->setSingleShot(true);
     m_videoConnectionTimer->setInterval(1500);
     connect(m_videoConnectionTimer, &QTimer::timeout, this, [this]() {
+      if (m_gameData && m_gameData->matchStateView()->isRmul2027())
+        m_gameData->matchStateView()->setOrdinaryStreamLost(true);
       if (m_qmlSettingsPanel && m_qmlSettingsPanel->rootObject()) {
         m_qmlSettingsPanel->rootObject()->setProperty("isVideoConnected",
                                                       false);
@@ -1301,6 +1340,8 @@ void MainWindow::setupConnections() {
   if (m_videoBackground) {
     connect(m_videoBackground, &VideoBackgroundWidget::frameUpdated, this,
             [this](const QImage &frame) {
+              if (!frame.isNull() && m_gameData && m_gameData->matchStateView()->isRmul2027())
+                m_gameData->matchStateView()->setOrdinaryStreamLost(false);
               if (!frame.isNull() && m_qmlSettingsPanel &&
                   m_qmlSettingsPanel->rootObject()) {
                 m_qmlSettingsPanel->rootObject()->setProperty(
@@ -2213,6 +2254,8 @@ void MainWindow::createTopArea() {
   // 设置 gameData 上下文属性用于数据绑定
   if (m_gameData) {
     m_qmlTopInfoBar->rootContext()->setContextProperty("gameData", m_gameData);
+    m_qmlTopInfoBar->rootContext()->setContextProperty(
+        "matchStateView", m_gameData->matchStateView());
   }
 
   // 加载 QML 源文件
@@ -2448,6 +2491,8 @@ void MainWindow::createCenterArea() {
   makeQQuickWidgetOpaque(m_qmlTacticalPage, QColor(2, 7, 13));
   if (m_gameData && m_qmlTacticalPage->rootContext()) {
     m_qmlTacticalPage->rootContext()->setContextProperty("gameData", m_gameData);
+    m_qmlTacticalPage->rootContext()->setContextProperty(
+        "matchStateView", m_gameData->matchStateView());
   }
   if (m_gameData && m_qmlTacticalPage->engine()) {
     m_qmlTacticalPage->engine()->addImageProvider(
@@ -2581,6 +2626,8 @@ void MainWindow::createCenterArea() {
   m_miniMap->setStyleSheet("border: none;");
   if (m_gameData && m_miniMap->rootContext()) {
     m_miniMap->rootContext()->setContextProperty("gameData", m_gameData);
+    m_miniMap->rootContext()->setContextProperty(
+        "matchStateView", m_gameData->matchStateView());
     m_miniMap->rootContext()->setContextProperty("mainWindow", this);
   }
   m_miniMap->setSource(QUrl("qrc:/qml/MiniMap.qml"));
@@ -2609,6 +2656,8 @@ void MainWindow::createCenterArea() {
   m_miniMapLarge->setStyleSheet("border: none;");
   if (m_gameData && m_miniMapLarge->rootContext()) {
     m_miniMapLarge->rootContext()->setContextProperty("gameData", m_gameData);
+    m_miniMapLarge->rootContext()->setContextProperty(
+        "matchStateView", m_gameData->matchStateView());
     m_miniMapLarge->rootContext()->setContextProperty("mainWindow", this);
   }
   m_miniMapLarge->setSource(QUrl("qrc:/qml/MiniMap.qml"));
@@ -3206,7 +3255,7 @@ void MainWindow::onGameStateUpdated() {
   updateTacticalTimedEventPopupState();
 
   // 进入结算阶段时自动显示结算面板（即使没有收到 gameResultReceived 信号）
-  if (enteredSettlement && m_gameResultWidget) {
+  if (enteredSettlement && m_gameResultWidget && !m_gameData->matchStateView()->isRmul2027()) {
     qInfo() << "[MainWindow] Entered settlement stage, showing result widget";
 
     // 确定胜负结果：统一使用 GameData 的战斗阶段到结算阶段比分增量判定。
@@ -3354,6 +3403,8 @@ void MainWindow::onGameStateUpdated() {
 }
 
 void MainWindow::checkDartHitViewSwitch() {
+  if (m_gameData && !RM::rulesetProfile(m_gameData->matchStateView()->ruleset()).features.dart)
+    return;
   if (!m_dartHitViewPending || !m_gameData) return;
 
   const GameStage stage = m_gameData->getCurrentStage();
@@ -3412,7 +3463,7 @@ void MainWindow::checkDartHitViewSwitch() {
 }
 
 void MainWindow::onGameResultReceived(quint8 winner) {
-  if (!m_gameData || !m_gameResultWidget)
+  if (!m_gameData || !m_gameResultWidget || m_gameData->matchStateView()->isRmul2027())
     return;
 
   // 仅在处于结算阶段时播放结算音效与展示结果，避免比赛从结算回到未开始时误触发
@@ -3902,15 +3953,16 @@ void MainWindow::updateExchangeHintText(const QString &robotType) {
   // 判断面板是否打开
   bool isPanelOpen = m_qmlExchangePanel && m_qmlExchangePanel->isVisible();
   QString actionText = isPanelOpen ? "关闭" : "打开";
+  const bool rmul = m_gameData && m_gameData->matchStateView()->isRmul2027();
 
   // 判断机器人类型
   const QString effectiveRobotType =
       robotType.isEmpty() ? m_selectedRobotTypeFromSettings : robotType;
   const int baseRobotId = baseRobotIdFromSettingsType(effectiveRobotType);
-  bool isEngineer = baseRobotId == 2 ||
-                    m_exchangeQmlSource.contains("ExchangePanelEngineer.qml");
-  bool isAerial = baseRobotId == 6 ||
-                  m_exchangeQmlSource.contains("ExchangePanelAerial.qml");
+  bool isEngineer = !rmul && (baseRobotId == 2 ||
+                    m_exchangeQmlSource.contains("ExchangePanelEngineer.qml"));
+  bool isAerial = !rmul && (baseRobotId == 6 ||
+                  m_exchangeQmlSource.contains("ExchangePanelAerial.qml"));
 
   bool isSpecialRobot = isEngineer || isAerial;
   const bool canOpenRemoteExchange = canOpenRemoteExchangePanel();
@@ -3937,7 +3989,9 @@ void MainWindow::updateExchangeHintText(const QString &robotType) {
   }
 
   QString text;
-  if (isEngineer) {
+  if (rmul) {
+    text = QStringLiteral("按 H %1补给信息").arg(actionText);
+  } else if (isEngineer) {
     if (isPanelOpen) {
       text.clear();
     } else {
@@ -3982,6 +4036,8 @@ bool MainWindow::canOpenRemoteExchangePanel() const {
   if (!m_gameData) {
     return false;
   }
+  if (m_gameData->matchStateView()->isRmul2027())
+    return true;
 
   const RobotData *robot = m_gameData->getCurrentRobot();
   if (!robot) {
@@ -4350,6 +4406,8 @@ void MainWindow::refreshHeroVideoStream() {
 }
 
 void MainWindow::applyTacticalMode(bool enabled) {
+  if (enabled && m_gameData && m_gameData->matchStateView()->isRmul1v1())
+    return;
   // 大地图只属于战术页视图状态；退出前先清除，保证飞镖命中和手动切换后
   // 都能恢复常规战术界面。
   if (!enabled) {
@@ -4430,7 +4488,7 @@ void MainWindow::applyTacticalMode(bool enabled) {
     setVisibleIfNeeded(m_rightSideArea, true);
     setVisibleIfNeeded(m_battleMessage, true);
     setVisibleIfNeeded(m_helpOverlay, m_helpOverlayHotkeyActive);
-    if (m_gameResultWidget && m_gameData &&
+    if (m_gameResultWidget && m_gameData && !m_gameData->matchStateView()->isRmul2027() &&
         m_gameData->getCurrentStage() == GameStage::SETTLEMENT) {
       setVisibleIfNeeded(m_gameResultWidget, true);
     }
@@ -4554,6 +4612,15 @@ void MainWindow::updateHeroVideoWidgetGeometry() {
   if (!m_heroVideoWidget || !m_centralWidget) {
     return;
   }
+  if (m_gameData && m_gameData->matchStateView()->isRmul2027()) {
+    if (m_dartHitHeroDeployCamActive && m_videoBackground)
+      m_videoBackground->show();
+    m_dartHitHeroDeployCamActive = false;
+    m_dartHitViewPending = false;
+    m_heroVideoWidget->setForceVisible(false);
+    m_heroVideoWidget->hide();
+    return;
+  }
 
   // 英雄部署模式飞镖命中期间，保持工业相机全屏
   if (m_dartHitHeroDeployCamActive) {
@@ -4595,6 +4662,8 @@ bool MainWindow::tryHandleAerialAirSupportInterruptShortcut() {
 }
 
 bool MainWindow::tryHandleAerialAirSupportShortcut(int action) {
+  if (m_gameData && !RM::rulesetProfile(m_gameData->matchStateView()->ruleset()).features.airSupport)
+    return false;
   if (!m_qmlExchangePanel || !m_qmlExchangePanel->isVisible()) {
     return false;
   }
@@ -4682,6 +4751,8 @@ void MainWindow::endRuneHoldShortcut() {
 }
 
 bool MainWindow::shouldShowDeployModePanel() const {
+  if (m_gameData && !RM::rulesetProfile(m_gameData->matchStateView()->ruleset()).features.deployment)
+    return false;
   if (!m_qmlDeployModePanel) {
     return false;
   }
@@ -4810,6 +4881,9 @@ void MainWindow::syncSettingsPanelState() {
       m_gameData ? m_gameData->getCurrentRobotId()
                  : static_cast<quint8>(ConfigManager::instance().getClientRobotId());
   QObject *root = m_qmlSettingsPanel->rootObject();
+#ifdef RM_HAS_MQTT
+  root->setProperty("rulesetLocked", m_networkManager && m_networkManager->isMqttConnected());
+#endif
   root->setProperty("selectedRobotType", settingsRobotTypeLabel(currentRobotId));
   root->setProperty("activeRobotLabel",
                     m_exchangeHintLoginActive
@@ -4938,7 +5012,7 @@ void MainWindow::applySettingsRobotSelection(const QString &robotType,
   m_exchangeQmlSource = nextExchangeQmlSource;
 
   if (m_qmlExchangePanel) {
-    if (exchangePanelSourceChanged) {
+    if (exchangePanelSourceChanged && (!m_gameData || !m_gameData->matchStateView()->isRmul2027())) {
       m_qmlExchangePanel->setSource(QUrl(m_exchangeQmlSource));
     }
     if (m_qmlExchangePanel->rootObject()) {
@@ -5167,6 +5241,9 @@ void MainWindow::setupKeyboardMouseControlTimer() {
 }
 
 bool MainWindow::canUseKeyboardMouseControl() const {
+  if (m_networkManager && m_networkManager->rulesetId() == RM::RulesetId::Rmul2027_3v3 &&
+      m_networkManager->currentCompetitionRole() == RM::LogicalRole::Sentry)
+    return false;
   return m_networkManager && RM::InputHotkeyPolicy::canUseKeyboardMouseControl(
                                  m_exchangeHintLoginActive, m_tacticalMode);
 }
@@ -5913,6 +5990,8 @@ void MainWindow::setupKeyPanels() {
   if (m_gameData && m_qmlSettingsPanel->rootContext()) {
     m_qmlSettingsPanel->rootContext()->setContextProperty("gameData",
                                                           m_gameData);
+    m_qmlSettingsPanel->rootContext()->setContextProperty(
+        "matchStateView", m_gameData->matchStateView());
   }
   m_qmlSettingsPanel->setSource(QUrl("qrc:/qml/SettingsPanel.qml"));
   m_settingsPanelRoot = m_qmlSettingsPanel->rootObject();
@@ -5942,6 +6021,8 @@ void MainWindow::setupKeyPanels() {
               SLOT(onSettingsLoginRequested(QString)));
       connect(root, SIGNAL(logoutRequested()), this,
               SLOT(onSettingsLogoutRequested()));
+      connect(root, SIGNAL(rulesetRequested(QString)), this,
+              SLOT(onRulesetRequested(QString)));
       syncSettingsPanelState();
     }
   }
@@ -6609,6 +6690,10 @@ void MainWindow::hideAllPanelsExcept(QWidget *keep) {
 
 void MainWindow::updateSiloPanelVisibility() {
   if (!m_qmlSiloPanel) {
+    return;
+  }
+  if (m_gameData && !RM::rulesetProfile(m_gameData->matchStateView()->ruleset()).features.dart) {
+    safeQuickHide(m_qmlSiloPanel);
     return;
   }
 
@@ -7588,9 +7673,10 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
       break;
     }
 
-    bool isEngineer = m_exchangeQmlSource.contains("ExchangePanelEngineer.qml");
-    bool isAerial = m_exchangeQmlSource.contains("ExchangePanelAerial.qml");
-    if (!isEngineer && !isAerial && !canOpenRemoteExchangePanel()) {
+    const bool rmul = m_gameData && m_gameData->matchStateView()->isRmul2027();
+    const bool isEngineer = m_exchangeQmlSource.contains("ExchangePanelEngineer.qml");
+    const bool isAerial = m_exchangeQmlSource.contains("ExchangePanelAerial.qml");
+    if (!rmul && !isEngineer && !isAerial && !canOpenRemoteExchangePanel()) {
       if (m_qmlExchangePanel) {
         safeQuickHide(m_qmlExchangePanel);
         m_qmlExchangePanel->setEnabled(false);
@@ -7611,13 +7697,16 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
       m_qmlExchangePanel->setClearColor(Qt::transparent);
       m_qmlExchangePanel->rootContext()->setContextProperty("gameData",
                                                             m_gameData);
+      m_qmlExchangePanel->rootContext()->setContextProperty(
+          "matchStateView", m_gameData->matchStateView());
 
       // 将 network 对象传递给 QML
       if (m_networkManager) {
         m_qmlExchangePanel->rootContext()->setContextProperty("network",
                                                               m_networkManager);
       }
-      m_qmlExchangePanel->setSource(QUrl(m_exchangeQmlSource));
+      m_qmlExchangePanel->setSource(QUrl(rmul ? QStringLiteral("qrc:/qml/ExchangePanel.qml")
+                                             : m_exchangeQmlSource));
       if (QObject *rootObj = m_qmlExchangePanel->rootObject()) {
         rootObj->setProperty("selectedRobotType", m_selectedRobotTypeFromSettings);
         connectIfQmlSignalExists(rootObj, "commonCommandRequested(int,int)",
@@ -8108,7 +8197,8 @@ void MainWindow::onCommonCommandRequested(int commandType, int param) {
                << "commandType=" << commandType << "param=" << param;
     return;
   }
-  if (!RM::ExchangeCommandPolicy::isValidRequest(commandType, param)) {
+  if (m_networkManager->rulesetId() != RM::RulesetId::Rmuc2026 ||
+      !RM::ExchangeCommandPolicy::isValidRequest(commandType, param)) {
     qWarning() << "MainWindow: invalid exchange command dropped"
                << "commandType=" << commandType << "param=" << param;
     return;
@@ -8117,6 +8207,21 @@ void MainWindow::onCommonCommandRequested(int commandType, int param) {
   qInfo() << "MainWindow: dispatching exchange CommonCommand"
           << "commandType=" << commandType << "param=" << param;
   m_networkManager->sendCommonCommand(commandType, param);
+}
+
+void MainWindow::onRulesetRequested(const QString &id) {
+  if (!m_networkManager)
+    return;
+#ifdef RM_HAS_MQTT
+  if (m_networkManager->isMqttConnected()) {
+    syncSettingsPanelState();
+    return;
+  }
+#endif
+  if (const auto ruleset = RM::rulesetIdFromString(id.toStdString())) {
+    resetKeyboardMouseControlState(false);
+    m_networkManager->setRulesetId(*ruleset);
+  }
 }
 
 void MainWindow::onSettingsLogoutRequested() {

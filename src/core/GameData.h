@@ -60,6 +60,7 @@ class GameStatus;
 }
 
 class PopupStateMachine;
+namespace RM { class MatchStateView; }
 
 /**
  * @enum RobotStatus
@@ -510,6 +511,8 @@ struct SentryPathData {
  */
 class GameData : public QObject {
   Q_OBJECT
+  Q_MOC_INCLUDE("core/MatchStateView.h")
+  Q_PROPERTY(RM::MatchStateView* matchStateView READ matchStateView CONSTANT)
 
 /**
  * @brief QML属性定义
@@ -685,6 +688,8 @@ Q_PROPERTY(QVariantMap robotRespawnStatus READ robotRespawnStatus NOTIFY robotRe
 public:
   explicit GameData(QObject *parent = nullptr);
   ~GameData();
+  RM::MatchStateView *matchStateView() const { return m_matchStateView; }
+  void applyRuleset(RM::RulesetId id);
 
   // 机器人数据访问器
   const QList<RobotData> &getAllRobots() const { return m_robots; }
@@ -1349,6 +1354,7 @@ signals:
   void outpostHealthUpdatedProxy();
   void outpostRebuildCountProxy();
 private:
+  RM::MatchStateView *m_matchStateView = nullptr;
   // 内部数据成员
   mutable QMutex m_mutex;
   QList<RobotData> m_robots;

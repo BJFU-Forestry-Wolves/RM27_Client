@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick 2.15
 import "components"
+import ".." as Client
 
 Rectangle {
     id: root
@@ -18,7 +19,9 @@ Rectangle {
     readonly property var tacticalAnalyzerContext: typeof tacticalAnalyzer !== "undefined" ? tacticalAnalyzer : null
     readonly property var gameDataContext: typeof gameData !== "undefined" ? gameData : null
     readonly property var mainWindowContext: typeof mainWindow !== "undefined" ? mainWindow : null
+    readonly property var matchView: typeof matchStateView !== "undefined" ? matchStateView : null
     // qmllint enable unqualified
+    readonly property bool legacyMatch: !matchView || !matchView.isRmul2027
 
     readonly property int designWidth: 1672
     readonly property int designHeight: 850
@@ -207,6 +210,7 @@ Rectangle {
     // ═══════════════════════════════════════════════════
     Item {
         id: designSurface
+        visible: root.legacyMatch
         width: root.designWidth
         height: root.designHeight
         x: Math.round((root.width - width * root.designScale) / 2)
@@ -375,6 +379,7 @@ Rectangle {
 
     Item {
         id: topHeader
+        visible: root.legacyMatch
         anchors.left: parent.left
         anchors.leftMargin: 24
         anchors.right: parent.right
@@ -430,7 +435,7 @@ Rectangle {
         width: Math.round(230 * root.topHudScaleX)
         height: Math.round(48 * root.topHudScaleY)
         z: 3
-        visible: Boolean(root.topStatus.respawnEconomyVisible)
+        visible: root.legacyMatch && Boolean(root.topStatus.respawnEconomyVisible)
         accent: root.allyIsBlue ? "#18b9ff" : "#ff3142"
         panelOpacity: 0.86
         showDiagonalTexture: false
@@ -501,6 +506,7 @@ Rectangle {
 
     Item {
         id: centerInfo
+        visible: root.legacyMatch
         anchors.horizontalCenter: parent.horizontalCenter
         y: root.centerPanelY
         width: root.topHudCenterWidth
@@ -565,6 +571,7 @@ Rectangle {
 
     BaseHealthWing {
         id: allyWing
+        visible: root.legacyMatch
         anchors.right: centerInfo.left
         anchors.rightMargin: Math.round(10 * root.topHudScaleX)
         y: Math.round(4 * root.topHudScaleY)
@@ -585,6 +592,7 @@ Rectangle {
 
     BaseHealthWing {
         id: enemyWing
+        visible: root.legacyMatch
         anchors.left: centerInfo.right
         anchors.leftMargin: Math.round(10 * root.topHudScaleX)
         y: Math.round(4 * root.topHudScaleY)
@@ -604,6 +612,7 @@ Rectangle {
     }
 
     TopLogisticsStrip {
+        visible: root.legacyMatch
         anchors.horizontalCenter: parent.horizontalCenter
         y: allyWing.y + allyWing.height + Math.round(8 * root.topHudScaleY)
         width: Math.min(parent.width - Math.round(120 * root.topHudScaleX),
@@ -660,9 +669,43 @@ Rectangle {
         objectName: "tacticalLargeMapLoader"
         anchors.fill: parent
         z: 1000
-        active: root.largeMapMode
+        active: root.legacyMatch && root.largeMapMode
         visible: active
         source: "TacticalLargeMapOverlay.qml"
         onLoaded: item.pageRoot = root
+    }
+
+    Loader {
+        anchors.centerIn: parent
+        anchors.verticalCenterOffset: 50
+        width: Math.min(parent.width - 48, 680)
+        height: Math.min(parent.height - 120, 435)
+        active: !root.legacyMatch && root.matchView.isRmul3v3
+        sourceComponent: Item {
+            id: rmulTactical
+            readonly property var decision: root.tacticalAnalyzerContext
+                                            ? root.tacticalAnalyzerContext.mainDecision : ({})
+            Client.MiniMap {
+                width: parent.width
+                height: parent.height - 116
+            }
+            Text {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 12
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                color: "white"
+                text: (rmulTactical.decision.reasons || []).join("\n")
+            }
+        }
+    }
+    Loader {
+        anchors.top: parent.top
+        width: parent.width
+        height: 170
+        active: !root.legacyMatch && root.matchView.isRmul3v3
+        sourceComponent: Client.TopInfoBar {}
     }
 }

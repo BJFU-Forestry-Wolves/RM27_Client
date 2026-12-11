@@ -52,6 +52,11 @@ Rectangle {
     ]
     property bool performanceControlsReady: false
     property bool robotShortcutPending: false
+    property bool rulesetLocked: false
+    // qmllint disable unqualified
+    readonly property var matchView: typeof matchStateView !== "undefined" ? matchStateView : null
+    // qmllint enable unqualified
+    signal rulesetRequested(string rulesetId)
 
     onSelectedRobotTypeChanged: {
         clearRobotShortcutSelection()
@@ -232,6 +237,17 @@ Rectangle {
 
             Item {
                 Layout.fillWidth: true
+            }
+
+            ComboBox {
+                id: rulesetSelector
+                Layout.preferredWidth: root.width * 0.18
+                Layout.preferredHeight: root.comboBoxHeight
+                enabled: !!root.matchView && !root.rulesetLocked
+                model: ["RMUC 2026", "RMUL 2027 3V3", "RMUL 2027 1V1"]
+                readonly property var ids: ["rmuc_2026", "rmul_2027_3v3", "rmul_2027_1v1"]
+                currentIndex: root.matchView ? ids.indexOf(root.matchView.rulesetId) : 0
+                onActivated: function(index) { root.rulesetRequested(ids[index]) }
             }
 
             Text {

@@ -37,13 +37,7 @@
 
 namespace RM {
 
-#ifdef RM_HAS_MQTT
 namespace {
-CompetitionActionFacade::Microseconds monotonicMicroseconds() {
-  return std::chrono::duration_cast<std::chrono::microseconds>(
-             std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
 LogicalRole competitionRole(int robotId) {
   switch (robotId % 100) {
   case 1: return LogicalRole::Heavy;
@@ -52,6 +46,12 @@ LogicalRole competitionRole(int robotId) {
   case 7: return LogicalRole::Sentry;
   default: return LogicalRole::Unknown;
   }
+}
+
+#ifdef RM_HAS_MQTT
+CompetitionActionFacade::Microseconds monotonicMicroseconds() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 bool verboseVideoLogEnabled() {
@@ -212,8 +212,8 @@ void dumpMqttEvent(const QString &stage, const QString &topic,
   }
   appendMqttDump(obj);
 }
-} // namespace
 #endif
+} // namespace
 
 // --- 构造与析构 ---
 
@@ -252,6 +252,10 @@ NetworkManager::NetworkManager(GameData *gameData, QObject *parent)
   if (m_gameData)
     connect(m_gameData, &GameData::myRobotUpdated, this, &NetworkManager::syncCompetitionContext);
 #endif
+}
+
+LogicalRole NetworkManager::currentCompetitionRole() const {
+  return competitionRole(m_gameData ? m_gameData->getMyRobotId() : 0);
 }
 
 void NetworkManager::setRulesetId(RulesetId id) {
@@ -1262,6 +1266,7 @@ void NetworkManager::startMqtt(const QString &brokerUri,
     connect(
         m_mqttManager, &MqttManager::connectionStateChanged, this,
         [this](bool connected) {
+          emit refereeConnectionChanged(connected);
           if (m_rulesetId != RulesetId::Rmuc2026) {
             m_competitionStage = GameStage::NOT_STARTED;
             m_competitionPaused = false;

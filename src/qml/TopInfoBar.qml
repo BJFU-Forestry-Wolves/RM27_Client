@@ -20,6 +20,7 @@ Item {
     // gameData 由 MainWindow 注入，顶部栏统一从这个入口读取比赛状态。
     // qmllint disable unqualified
     readonly property var gameDataContext: typeof gameData !== "undefined" ? gameData : null
+    readonly property var matchView: typeof matchStateView !== "undefined" ? matchStateView : null
     // qmllint enable unqualified
     property int redBaseHP: gameDataContext ? gameDataContext.redBaseHealth : 2500
     property int redBaseMaxHP: gameDataContext ? gameDataContext.redBaseMaxHealth : 5000
@@ -82,6 +83,7 @@ Item {
     }
 
     Item {
+        visible: !root.matchView || !root.matchView.isRmul2027
         anchors.fill: parent
         anchors.leftMargin: 12
         anchors.rightMargin: 12
@@ -653,6 +655,126 @@ Item {
                         avatarSource: "qrc:/images/top_robots/blue_guard_avatar.png"
                         isBlue: true
                     }
+                }
+            }
+        }
+    }
+
+    Loader {
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width - 24, 740)
+        height: 152
+        active: !!root.matchView && root.matchView.isRmul2027
+        sourceComponent: Rectangle {
+            id: rmulBar
+            readonly property var view: root.matchView
+            readonly property var score: view.controlScore
+            readonly property var duel: view.duel
+            color: "#ed171c26"
+            radius: 8
+            border.color: "#536175"
+
+            function numberOrDash(value) {
+                return typeof value === "number" ? String(value) : "—"
+            }
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 3
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        Layout.fillWidth: true
+                        color: "#ffa6a0"
+                        text: rmulBar.view.isRmul3v3 ?
+                                  "红方  " + rmulBar.numberOrDash(rmulBar.score.red) :
+                                  "红方  " + rmulBar.numberOrDash(rmulBar.duel.redHp) + " HP"
+                    }
+                    Text {
+                        color: "white"
+                        font.bold: true
+                        text: (rmulBar.view.isRmul3v3 ? "3V3  " : "1V1  ") +
+                              rmulBar.numberOrDash(rmulBar.view.remainingSec) + " / " +
+                              rmulBar.view.matchDurationSec + " 秒"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        color: "#a5ceff"
+                        text: rmulBar.view.isRmul3v3 ?
+                                  "蓝方  " + rmulBar.numberOrDash(rmulBar.score.blue) :
+                                  "蓝方  " + rmulBar.numberOrDash(rmulBar.duel.blueHp) + " HP"
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    color: "#c9d2df"
+                    text: rmulBar.view.isRmul3v3
+                          ? "初始 600 · 每控一处，对方 −1/秒 · 战亡 −10" +
+                            (rmulBar.score.estimated ? " · 估算" : "")
+                          : "200 HP · 200 发 · 热量上限 80 · 冷却 12/秒 · 弹丸伤害回血 50%"
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: rmulBar.view.isRmul3v3
+                    Repeater {
+                        model: rmulBar.view.controlZones
+                        delegate: ColumnLayout {
+                            id: zone
+                            required property int index
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                color: "white"
+                                text: ["红高地", "中央", "蓝高地"][zone.index] + " · " +
+                                      (zone.modelData.valid ? ["中立", "红方", "蓝方"][zone.modelData.owner] : "未知") +
+                                      (zone.modelData.estimated ? "（估算）" : "")
+                            }
+                            Repeater {
+                                model: 2
+                                delegate: Rectangle {
+                                    id: gauge
+                                    required property int index
+                                    readonly property var progress: index === 0 ? zone.modelData.redProgress : zone.modelData.blueProgress
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 4
+                                    color: "#3b4451"
+                                    Rectangle {
+                                        height: parent.height
+                                        width: typeof gauge.progress === "number" ? parent.width * gauge.progress / 5 : 0
+                                        color: gauge.index === 0 ? "#ff756c" : "#70b4ff"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    color: "#dce4ef"
+                    text: rmulBar.view.isRmul3v3
+                          ? "重装 " + rmulBar.view.heavyAssembly.phase +
+                            (rmulBar.view.heavyAssembly.phaseEstimated ? "（估算）" : "") + " · 无敌 " +
+                            rmulBar.numberOrDash(rmulBar.view.invincibilityRemainingSec) + " 秒 · 虚弱 " +
+                            (typeof rmulBar.view.weakened === "boolean" ? (rmulBar.view.weakened ? "是" : "否") : "—")
+                          : "余弹 " + rmulBar.numberOrDash(rmulBar.duel.remainingAmmo) + " · 当前热量 " +
+                            rmulBar.numberOrDash(rmulBar.duel.heat) +
+                            (typeof rmulBar.duel.result === "number" ? " · 裁判结算 " + ["平局", "红方胜", "蓝方胜"][rmulBar.duel.result] : "")
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    visible: text.length > 0
+                    color: "#ffd47a"
+                    text: rmulBar.view.presentationRestriction.reason || ""
                 }
             }
         }

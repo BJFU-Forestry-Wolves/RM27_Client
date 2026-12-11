@@ -9,6 +9,7 @@
  */
 
 #include "GameData.h"
+#include "MatchStateView.h"
 #include "robomaster.pb.h"
 #include "robomaster_2027.pb.h"
 #include "GameConstants.h"
@@ -460,6 +461,7 @@ QString officialEventPopupMessageForEvent(const robomaster::Event &data,
  */
 GameData::GameData(QObject *parent)
     : QObject(parent), m_currentRobotId(1), m_gameTimer(new QTimer(this)) {
+  m_matchStateView = new RM::MatchStateView(this);
   initializeRobots();
 
   // 初始化基地数据
@@ -773,6 +775,10 @@ const RobotData *GameData::getRobotById(quint8 robotId) const {
     }
   }
   return nullptr;
+}
+
+void GameData::applyRuleset(RM::RulesetId id) {
+  m_matchStateView->applyRuleset(id);
 }
 
 GameData::~GameData() {

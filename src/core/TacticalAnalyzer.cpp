@@ -1,6 +1,7 @@
 #include "TacticalAnalyzer.h"
 #include "ExecutionFusion.h"
 #include "GameData.h"
+#include "MatchStateView.h"
 #include "ThreatRanker.h"
 
 #include <QDateTime>
@@ -224,6 +225,34 @@ void TacticalAnalyzer::setLayoutMode(const QString &mode) {
 // ═══════════════════════════════════════════════════════════
 
 void TacticalAnalyzer::analyze() {
+    auto *view = m_gameData ? m_gameData->matchStateView() : nullptr;
+    if (view && view->isRmul2027()) {
+        QMutexLocker lock(&m_mutex);
+        const auto layout = m_snapshot.layoutMode;
+        m_snapshot = TacticalSnapshot{};
+        m_snapshot.layoutMode = layout;
+        m_snapshot.header.matchMode = view->isRmul3v3() ? "RMUL 2027 3V3" : "RMUL 2027 1V1";
+        m_snapshot.header.timeRemaining = view->remainingSec().isValid()
+            ? QString::number(view->remainingSec().toInt()) + tr(" 秒") : QStringLiteral("—");
+        if (view->isRmul3v3()) {
+            const auto score = view->controlScore();
+            m_snapshot.decision.title = tr("控制度");
+            if (score.value("valid").toBool()) {
+                const int gap = qAbs(score.value("redLead").toInt());
+                m_snapshot.decision.reasons.append(tr("双方控制度差 %1%2")
+                    .arg(gap).arg(score.value("estimated").toBool() ? tr("（估算）") : QString{}));
+            } else {
+                m_snapshot.decision.reasons.append(tr("等待裁判控制度数据"));
+            }
+            const auto heavy = view->heavyAssembly();
+            m_snapshot.decision.reasons.append(tr("重装 %1%2").arg(heavy.value("phase").toString(),
+                heavy.value("phaseEstimated").toBool() ? tr("（估算）") : QString{}));
+            m_snapshot.decision.reasons.append(tr("补给区激活状态未知"));
+        }
+        lock.unlock();
+        emit snapshotUpdated();
+        return;
+    }
     if (m_useMockData) {
         analyzeMock();
     } else {

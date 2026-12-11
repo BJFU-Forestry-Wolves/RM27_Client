@@ -148,6 +148,7 @@ public:
 
   void setRulesetId(RulesetId id);
   RulesetId rulesetId() const { return m_rulesetId; }
+  LogicalRole currentCompetitionRole() const;
   void setCompetitionInputFocused(bool focused);
   void setMapClickOperator(MapClickOperator source) { m_mapOperator = source; }
   void setMapClickLayouts(ProtocolAdapter2027::MapClickFieldLayout uplink,
@@ -325,6 +326,7 @@ public:
 
 signals:
   void rulesetIdChanged(RM::RulesetId id);
+  void refereeConnectionChanged(bool connected);
   void competitionInputReset();
   void competitionMessageReceived(const QString &topic,
                                   const RM::ProtocolAdapter2027::Downlink &message);
