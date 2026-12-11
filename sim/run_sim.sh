@@ -152,6 +152,7 @@ PIDS=()
 MQTT_DOCKER_STARTED=false
 COMPOSE_CMD=()
 CLEANUP_DONE=false
+MOSQUITTO_TMP_CONF=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -283,12 +284,30 @@ ensure_mqtt_broker() {
 
     if command -v mosquitto >/dev/null 2>&1; then
         log_info "未检测到本地 MQTT Broker，尝试使用 mosquitto 启动 ${requested_host}:${requested_port}..."
-        mosquitto -c "$PROJECT_ROOT/docker/mosquitto-local.conf" > "$PROJECT_ROOT/mqtt_broker.log" 2>&1 &
+        local mosquitto_conf="$PROJECT_ROOT/docker/mosquitto-local.conf"
+        if [ "$requested_port" != "1883" ] || port_is_listening 1883; then
+            MOSQUITTO_TMP_CONF="$(mktemp /tmp/rm26-mosquitto-XXXXXX.conf)"
+            cat > "$MOSQUITTO_TMP_CONF" <<EOF
+listener ${requested_port} 127.0.0.1
+allow_anonymous true
+log_type all
+log_timestamp true
+log_timestamp_format %Y-%m-%d %H:%M:%S
+EOF
+            mosquitto_conf="$MOSQUITTO_TMP_CONF"
+        fi
+        mosquitto -c "$mosquitto_conf" > "$PROJECT_ROOT/mqtt_broker.log" 2>&1 &
         local mqtt_pid=$!
-        PIDS+=("$mqtt_pid")
         if wait_for_port "$requested_port"; then
+            PIDS+=("$mqtt_pid")
             log_info "本地 mosquitto 已启动 (PID: $mqtt_pid)"
             return 0
+        fi
+        kill "$mqtt_pid" 2>/dev/null || true
+        wait "$mqtt_pid" 2>/dev/null || true
+        if [ -n "$MOSQUITTO_TMP_CONF" ]; then
+            rm -f "$MOSQUITTO_TMP_CONF"
+            MOSQUITTO_TMP_CONF=""
         fi
         log_warn "mosquitto 已尝试启动，但 ${requested_port} 仍未监听。"
     fi
@@ -357,6 +376,10 @@ cleanup() {
 
     if [ "$MQTT_DOCKER_STARTED" = true ] && [ "${#COMPOSE_CMD[@]}" -gt 0 ]; then
         "${COMPOSE_CMD[@]}" stop rm26-mqtt >/dev/null 2>&1 || true
+    fi
+    if [ -n "$MOSQUITTO_TMP_CONF" ]; then
+        rm -f "$MOSQUITTO_TMP_CONF"
+        MOSQUITTO_TMP_CONF=""
     fi
 
     log_info "服务已停止"
