@@ -185,6 +185,22 @@ bool MqttManager::subscribe(const QString &topic, int qos) {
 #endif
 }
 
+bool MqttManager::unsubscribe(const QString &topic) {
+#ifdef RM_HAS_MQTT
+  if (!isConnected())
+    return false;
+  const int rc = MQTTClient_unsubscribe(m_client, topic.toUtf8().constData());
+  if (rc != MQTTCLIENT_SUCCESS) {
+    emit errorOccurred(QString("Failed to unsubscribe from %1: %2").arg(topic).arg(rc));
+    return false;
+  }
+  return true;
+#else
+  Q_UNUSED(topic);
+  return false;
+#endif
+}
+
 bool MqttManager::publish(const QString &topic, const QByteArray &payload,
                           int qos, int waitForCompletionMs) {
   const qint64 publishStartMs = QDateTime::currentMSecsSinceEpoch();

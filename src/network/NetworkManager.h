@@ -30,9 +30,12 @@
 
 // --- 头文件包含 ---
 #include "../core/GameData.h" // 比赛数据中心，用于存储解析后的比赛状态
+#include "core/CompetitionActionFacade.h"
+#include "ProtocolAdapter2027.h"
 #include "Protocol.h"         // 协议处理类，提供 Protobuf 序列化/反序列化
 #include <QHostAddress>       // Qt 网络地址类
 #include <QObject>            // Qt 基础对象类
+#include <QTimer>
 #include <QUdpSocket>         // Qt UDP 套接字类
 
 #ifdef RM_HAS_MQTT
@@ -142,6 +145,19 @@ public:
   quint32 lastKeyboardMouseKeyboardValue() const {
     return m_lastKeyboardMouseKeyboardValue;
   }
+
+  void setRulesetId(RulesetId id);
+  RulesetId rulesetId() const { return m_rulesetId; }
+  void setCompetitionInputFocused(bool focused);
+  void setMapClickOperator(MapClickOperator source) { m_mapOperator = source; }
+  void setMapClickLayouts(ProtocolAdapter2027::MapClickFieldLayout uplink,
+                          ProtocolAdapter2027::MapClickFieldLayout downlink) {
+    m_mapUplinkLayout = uplink;
+    m_mapDownlinkLayout = downlink;
+  }
+  bool sendMapClickCmd(const ProtocolAdapter2027::MapClick &command);
+  bool sendPerformanceSelection(const ProtocolAdapter2027::RobotPerformanceSelectionSync &selection);
+  bool sendSentryCtrlCommand(std::uint32_t commandId);
 
   // --- MQTT 连接控制 ---
 
@@ -308,6 +324,10 @@ public:
   Q_INVOKABLE void sendRuneActivate(uint32_t activate);
 
 signals:
+  void rulesetIdChanged(RM::RulesetId id);
+  void competitionInputReset();
+  void competitionMessageReceived(const QString &topic,
+                                  const RM::ProtocolAdapter2027::Downlink &message);
   // --- 信号定义 ---
 
   /**
@@ -411,6 +431,16 @@ private:
    * @brief 订阅所有需要的 MQTT Topic
    */
   void subscribeToTopics();
+  void syncCompetitionContext();
+  void processCompetitionMessage(const QString &topic, const QByteArray &payload);
+  bool publishCompetition(const QString &topic, const std::string &payload);
+  bool publishCompetitionKeyboard(const KeyboardMouseInput &input);
+
+  CompetitionActionFacade m_competition;
+  GameStage m_competitionStage = GameStage::NOT_STARTED;
+  bool m_competitionPaused = false;
+  int m_competitionRobotId = 0;
+  QTimer m_keyboardFlushTimer;
 
   // --- MQTT 成员变量 ---
   MqttManager *m_mqttManager = nullptr; ///< MQTT 客户端管理器
@@ -420,6 +450,14 @@ private:
   quint16 m_lastMqttTimeRemaining = 420; ///< 最近一次 MQTT 阶段剩余时间 (秒)
   bool m_lastMqttPaused = false;         ///< 最近一次 MQTT 暂停状态
 #endif
+
+  RulesetId m_rulesetId = RulesetId::Rmuc2026;
+  bool m_competitionFocused = true;
+  MapClickOperator m_mapOperator = MapClickOperator::Gimbal;
+  ProtocolAdapter2027::MapClickFieldLayout m_mapUplinkLayout =
+      ProtocolAdapter2027::MapClickFieldLayout::CodeExample;
+  ProtocolAdapter2027::MapClickFieldLayout m_mapDownlinkLayout =
+      ProtocolAdapter2027::MapClickFieldLayout::CodeExample;
 
   qint64 m_lastCommonCommandSentMs = 0;  ///< CommonCommand 最近发送时间戳（ms）
   qint64 m_lastAssemblyCommandSentMs = 0; ///< AssemblyCommand 最近发送时间戳（ms）
@@ -442,5 +480,7 @@ private:
 };
 
 } // namespace RM
+
+Q_DECLARE_METATYPE(RM::ProtocolAdapter2027::Downlink)
 
 #endif // NETWORKMANAGER_H

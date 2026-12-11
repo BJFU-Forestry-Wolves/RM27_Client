@@ -12,6 +12,7 @@
 #ifndef GAMEDATA_H
 #define GAMEDATA_H
 
+#include "RulesetProfile.h"
 #include "../network/Protocol.h"
 #include "TimedEventRules.h"
 #include <QDateTime>
@@ -54,6 +55,10 @@ class PenaltyInfo;
 class RefereeWarningData;
 } // namespace robomaster
 
+namespace robomaster2027 {
+class GameStatus;
+}
+
 class PopupStateMachine;
 
 /**
@@ -75,26 +80,6 @@ enum class RobotStatus {
   YellowCard = 6, // 黄牌
   RedCard = 7,    // 红牌
   Punished = 8    // 被罚下
-};
-
-/**
- * @enum GameStage
- * @brief 比赛阶段枚举
- * @details 按照 RoboMaster 2026 官方协议定义:
- *          0: 未开始比赛
- *          1: 准备阶段
- *          2: 十五秒裁判系统自检阶段
- *          3: 五秒倒计时
- *          4: 比赛中
- *          5: 比赛结算中
- */
-enum class GameStage {
-  NOT_STARTED = 0, // 未开始比赛
-  PREPARATION = 1, // 准备阶段
-  SELF_CHECK = 2,  // 十五秒裁判系统自检阶段
-  COUNTDOWN = 3,   // 五秒倒计时
-  BATTLE = 4,      // 比赛中
-  SETTLEMENT = 5   // 比赛结算中
 };
 
 /**
@@ -1076,6 +1061,7 @@ public:
   void updateGameState(const robomaster::GameInfo &data);
   // MQTT 状态更新接口
   void updateGameStatus(const robomaster::GameStatus &data);
+  void updateCompetitionGameStatus(const robomaster2027::GameStatus &data);
   void updateGlobalLogisticsStatus(const robomaster::GlobalLogisticsStatus &data);
   void updateGlobalSpecialMechanism(
       const robomaster::GlobalSpecialMechanism &data);

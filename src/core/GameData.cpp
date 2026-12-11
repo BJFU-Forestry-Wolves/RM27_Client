@@ -10,6 +10,7 @@
 
 #include "GameData.h"
 #include "robomaster.pb.h"
+#include "robomaster_2027.pb.h"
 #include "GameConstants.h"
 #include <QColor>
 #include <QDebug>
@@ -3164,6 +3165,23 @@ void GameData::updateGameStatus(const robomaster::GameStatus &data){
         static_cast<quint8>(data.current_round()),
         data.is_paused());
     notifyPeriodicRewards(previousStage, previousGameTime);
+}
+
+void GameData::updateCompetitionGameStatus(const robomaster2027::GameStatus &data) {
+  auto stage = m_gameState.gameProgress;
+  if (data.has_current_stage() && data.current_stage() <= static_cast<unsigned>(GameStage::SETTLEMENT))
+    stage = static_cast<GameStage>(data.current_stage());
+  const auto remaining = data.has_stage_countdown_sec()
+      ? static_cast<quint16>(std::clamp(data.stage_countdown_sec(), 0, 65535))
+      : m_gameState.gameTime;
+  const auto redScore = data.has_red_score()
+      ? static_cast<quint16>(std::min(data.red_score(), 65535u)) : m_gameState.redScore;
+  const auto blueScore = data.has_blue_score()
+      ? static_cast<quint16>(std::min(data.blue_score(), 65535u)) : m_gameState.blueScore;
+  const auto round = data.has_current_round()
+      ? static_cast<quint8>(std::min(data.current_round(), 255u)) : m_gameState.currentRound;
+  const auto paused = data.has_is_paused() ? data.is_paused() : m_gameState.isPaused;
+  applyOfficialGameStateSnapshot(stage, remaining, redScore, blueScore, round, paused);
 }
 
 void GameData::updateGlobalLogisticsStatus(

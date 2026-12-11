@@ -18,6 +18,8 @@
 #include "MqttLogger.h"
 #include "robomaster.pb.h" // Protobuf 生成的消息类
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <chrono>
 #include <QDebug>                    // Qt 调试输出
 #include <QDir>
 #include <QFile>
@@ -37,6 +39,21 @@ namespace RM {
 
 #ifdef RM_HAS_MQTT
 namespace {
+CompetitionActionFacade::Microseconds monotonicMicroseconds() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+LogicalRole competitionRole(int robotId) {
+  switch (robotId % 100) {
+  case 1: return LogicalRole::Heavy;
+  case 3:
+  case 4: return LogicalRole::Infantry;
+  case 7: return LogicalRole::Sentry;
+  default: return LogicalRole::Unknown;
+  }
+}
+
 bool verboseVideoLogEnabled() {
   static const bool enabled = qEnvironmentVariableIsSet("RM_VERBOSE_VIDEO_LOG");
   return enabled;
@@ -221,6 +238,102 @@ NetworkManager::NetworkManager(GameData *gameData, QObject *parent)
   // 连接信号槽：当有数据可读时调用 onReadyRead
   connect(m_udpSocket, &QUdpSocket::readyRead, this,
           &NetworkManager::onReadyRead);
+#ifdef RM_HAS_MQTT
+  m_keyboardFlushTimer.setSingleShot(true);
+  m_keyboardFlushTimer.setTimerType(Qt::PreciseTimer);
+  m_keyboardFlushTimer.setInterval(14);
+  connect(&m_keyboardFlushTimer, &QTimer::timeout, this, [this] {
+    syncCompetitionContext();
+    if (const auto frame = m_competition.flushKeyboard(monotonicMicroseconds()))
+      publishCompetitionKeyboard(*frame);
+    else if (m_competition.hasPendingKeyboard())
+      m_keyboardFlushTimer.start();
+  });
+  if (m_gameData)
+    connect(m_gameData, &GameData::myRobotUpdated, this, &NetworkManager::syncCompetitionContext);
+#endif
+}
+
+void NetworkManager::setRulesetId(RulesetId id) {
+  if (m_rulesetId == id)
+    return;
+#ifdef RM_HAS_MQTT
+  const auto previous = m_rulesetId;
+  if (id == RulesetId::Rmuc2026) {
+    m_keyboardFlushTimer.stop();
+    publishCompetitionKeyboard(m_competition.releaseInput());
+    m_competition.setContext({});
+    emit competitionInputReset();
+  }
+  m_competitionStage = GameStage::NOT_STARTED;
+  m_competitionPaused = false;
+  m_hasMqttGameStatus = false;
+#endif
+  m_rulesetId = id;
+#ifdef RM_HAS_MQTT
+  syncCompetitionContext();
+  if (isMqttConnected()) {
+    const auto &before = ProtocolAdapter2027::topicsForRuleset(previous).downlink;
+    const auto &after = ProtocolAdapter2027::topicsForRuleset(id).downlink;
+    for (const auto topic : before) {
+      if (std::find(after.begin(), after.end(), topic) == after.end())
+        m_mqttManager->unsubscribe(QString::fromLatin1(topic.data(), topic.size()));
+    }
+    subscribeToTopics();
+  }
+#endif
+  emit rulesetIdChanged(id);
+}
+
+void NetworkManager::setCompetitionInputFocused(bool focused) {
+  m_competitionFocused = focused;
+#ifdef RM_HAS_MQTT
+  syncCompetitionContext();
+#endif
+}
+
+bool NetworkManager::sendMapClickCmd(const ProtocolAdapter2027::MapClick &command) {
+#ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    syncCompetitionContext();
+    if (m_competition.allowMapClick(command, m_mapOperator, monotonicMicroseconds())) {
+      if (const auto payload = ProtocolAdapter2027::encodeMapClickCmd(command, m_mapUplinkLayout))
+        return publishCompetition(QStringLiteral("MapClickCmd"), *payload);
+    }
+  }
+#else
+  Q_UNUSED(command);
+#endif
+  return false;
+}
+
+bool NetworkManager::sendPerformanceSelection(
+    const ProtocolAdapter2027::RobotPerformanceSelectionSync &selection) {
+#ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    syncCompetitionContext();
+    if (m_competition.allowPerformanceSelection(selection, monotonicMicroseconds()))
+      return publishCompetition(QStringLiteral("RobotPerformanceSelectionCommand"),
+                               ProtocolAdapter2027::encodePerformanceSelection(selection));
+  }
+#else
+  Q_UNUSED(selection);
+#endif
+  return false;
+}
+
+bool NetworkManager::sendSentryCtrlCommand(std::uint32_t commandId) {
+#ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    syncCompetitionContext();
+    if (m_competition.allowSentryCtrlCommand(commandId, monotonicMicroseconds()))
+      return publishCompetition(QStringLiteral("SentryCtrlCommand"),
+                               ProtocolAdapter2027::encodeSentryCtrlCommand(commandId));
+  }
+#else
+  Q_UNUSED(commandId);
+#endif
+  return false;
 }
 
 /**
@@ -321,6 +434,15 @@ quint16 NetworkManager::listeningPort() const {
 void NetworkManager::sendData(const QByteArray &data,
                               const QHostAddress &address, quint16 port) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    syncCompetitionContext();
+    const std::string_view bytes(data.constData(), static_cast<std::size_t>(data.size()));
+    if (m_competition.allowCustomControl(bytes, monotonicMicroseconds())) {
+      if (const auto payload = ProtocolAdapter2027::encodeCustomControl(bytes))
+        publishCompetition(QStringLiteral("CustomControl"), *payload);
+    }
+    return;
+  }
   if (m_mqttManager && m_mqttManager->isConnected()) {
     robomaster::CustomControl message;
     message.set_data(data.constData(), static_cast<size_t>(data.size()));
@@ -340,6 +462,8 @@ void NetworkManager::sendData(const QByteArray &data,
   qWarning() << "NetworkManager: MQTT mode enabled but broker not connected, dropping raw payload";
   return;
 #endif
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
   // 调用 QUdpSocket 发送数据报
   m_udpSocket->writeDatagram(data, address, port);
 
@@ -365,6 +489,19 @@ void NetworkManager::sendData(const QByteArray &data,
 void NetworkManager::sendData(const robomaster::RoboMasterMessage &message,
                               const QHostAddress &address, quint16 port) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    if (message.has_map_click()) {
+      const auto &map = message.map_click();
+      sendMapClickCmd({map.is_send_all(), map.robot_id(), map.mode(), map.enemy_id(),
+                       map.ascii(), map.type(), map.map_x(), map.map_y()});
+    } else if (message.has_common_command()) {
+      const auto &command = message.common_command();
+      sendCommonCommand(command.cmd_type(), command.param());
+    } else if (message.has_guard_ctrl()) {
+      sendSentryCtrlCommand(message.guard_ctrl().command_id());
+    }
+    return;
+  }
   if (m_mqttManager && m_mqttManager->isConnected()) {
     const QString topic = mqttTopicForMessage(message);
     if (topic.isEmpty()) {
@@ -400,6 +537,8 @@ void NetworkManager::sendData(const robomaster::RoboMasterMessage &message,
   qWarning() << "NetworkManager: MQTT mode enabled but broker not connected, dropping message payload";
   return;
 #endif
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
 
   // 序列化 Protobuf 消息为字节数组
   QByteArray packet = Protocol::serializePacket(message);
@@ -428,6 +567,8 @@ void NetworkManager::sendData(const robomaster::RoboMasterMessage &message,
  * @param type 标记类型（攻击/防守/其他）
  */
 void NetworkManager::sendMapMarking(float x, float y, int type) {
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
 #ifdef RM_HAS_MQTT
   if (m_mqttManager) {
     qWarning() << "NetworkManager: MapMarking is a legacy UDP-only message and"
@@ -466,6 +607,8 @@ void NetworkManager::sendMapMarking(float x, float y, int type) {
  * @param targetId 目标机器人 ID
  */
 void NetworkManager::sendRobotCommand(int cmdType, int targetId) {
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
 #ifdef RM_HAS_MQTT
   if (m_mqttManager) {
     qWarning() << "NetworkManager: RobotCommand is a legacy UDP-only message and"
@@ -496,6 +639,14 @@ void NetworkManager::sendRobotCommand(int cmdType, int targetId) {
 
 void NetworkManager::sendCommonCommand(int cmdType, int param) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    syncCompetitionContext();
+    if (cmdType > 0 && param >= 0 &&
+        m_competition.allowCommonCommand(cmdType, monotonicMicroseconds()))
+      publishCompetition(QStringLiteral("CommonCommand"),
+                         ProtocolAdapter2027::encodeCommonCommand(cmdType, param));
+    return;
+  }
   if (shouldThrottleCommand(m_lastCommonCommandSentMs, 100)) {
     qWarning() << "NetworkManager: CommonCommand throttled to <= 10Hz"
                << "cmdType=" << cmdType << "param=" << param;
@@ -532,6 +683,8 @@ void NetworkManager::sendCommonCommand(int cmdType, int param) {
 
 void NetworkManager::sendDartCommand(uint32_t targetId, bool open, bool launchConfirm) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
   robomaster::DartCommand cmd;
   cmd.set_target_id(targetId);
   cmd.set_open(open);
@@ -567,6 +720,19 @@ bool NetworkManager::sendKeyboardMouseControl(
     int mouseX, int mouseY, int mouseZ, bool leftButtonDown,
     bool rightButtonDown, bool midButtonDown, quint32 keyboardValue) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    syncCompetitionContext();
+    const auto frame = m_competition.submitKeyboard(
+        {mouseX, mouseY, mouseZ, leftButtonDown, rightButtonDown, midButtonDown, keyboardValue},
+        monotonicMicroseconds());
+    if (frame) {
+      m_keyboardFlushTimer.stop();
+      return publishCompetitionKeyboard(*frame);
+    }
+    if (m_competition.hasPendingKeyboard() && !m_keyboardFlushTimer.isActive())
+      m_keyboardFlushTimer.start();
+    return false;
+  }
   constexpr qint64 kKeyboardMouseMinIntervalMs = 13; // 最高约 75 Hz。
   const bool isNeutralFrame =
       mouseX == 0 && mouseY == 0 && mouseZ == 0 && !leftButtonDown &&
@@ -672,6 +838,17 @@ void NetworkManager::sendMapClickInfo(quint32 targetRobotId, float x, float y,
                                       int type, int ascii, int enemyId,
                                       bool sendAll) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    if (targetRobotId > 107 || type < 1 || ascii < 0 || enemyId < 0)
+      return;
+    std::string ids;
+    if (!sendAll && targetRobotId != 0)
+      ids.push_back(static_cast<char>(targetRobotId));
+    sendMapClickCmd({sendAll || targetRobotId == 0 ? 1u : 0u, std::move(ids),
+                     enemyId > 0 ? 2u : 1u, static_cast<std::uint32_t>(enemyId),
+                     static_cast<std::uint32_t>(ascii), static_cast<std::uint32_t>(type), x, y});
+    return;
+  }
   if (shouldThrottleCommand(m_lastMapClickInfoSentMs, 500)) {
     qWarning() << "NetworkManager: MapClickInfoNotify throttled to <= 2Hz"
                << "targetRobotId=" << targetRobotId << "x=" << x << "y=" << y;
@@ -722,6 +899,8 @@ void NetworkManager::sendMapClickInfo(quint32 targetRobotId, float x, float y,
 
 void NetworkManager::sendAssemblyCommand(int operation, int difficulty) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
   const QString topic = QStringLiteral("AssemblyCommand");
   const QString operationName = assemblyOperationName(operation);
 
@@ -773,6 +952,8 @@ void NetworkManager::sendAssemblyCommand(int operation, int difficulty) {
 
 bool NetworkManager::sendAirSupportCommand(int commandId) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return false;
   if (shouldThrottleCommand(m_lastAirSupportCommandSentMs, 1000)) {
     qWarning() << "NetworkManager: AirSupportCommand throttled to <= 1Hz"
                << "commandId=" << commandId;
@@ -825,6 +1006,21 @@ bool NetworkManager::sendAirSupportCommand(int commandId) {
 
 void NetworkManager::sendRobotPerformanceSelection(uint32_t shooter, uint32_t chassis, uint32_t sentryControl) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    ProtocolAdapter2027::RobotPerformanceSelectionSync selection;
+    if (m_gameData && competitionRole(m_gameData->getMyRobotId()) == LogicalRole::Sentry) {
+      selection.sentry_control = sentryControl;
+    } else {
+      if (shooter != 0)
+        selection.shooter = shooter;
+      if (chassis != 0)
+        selection.chassis = chassis;
+      if (sentryControl != 0)
+        selection.sentry_control = sentryControl;
+    }
+    sendPerformanceSelection(selection);
+    return;
+  }
   robomaster::RobotPerformanceSelectionCommand cmd;
   cmd.set_shooter(shooter);
   cmd.set_chassis(chassis);
@@ -854,6 +1050,8 @@ void NetworkManager::sendRobotPerformanceSelection(uint32_t shooter, uint32_t ch
 
 void NetworkManager::sendHeroDeployMode(uint32_t mode) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
   robomaster::HeroDeployModeEventCommand cmd;
   cmd.set_mode(mode);
 
@@ -888,6 +1086,8 @@ void NetworkManager::sendHeroDeployMode(uint32_t mode) {
 
 void NetworkManager::sendRuneActivate(uint32_t activate) {
 #ifdef RM_HAS_MQTT
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
   robomaster::RuneActivateCommand cmd;
   cmd.set_activate(activate);
 
@@ -1011,6 +1211,8 @@ void NetworkManager::onReadyRead() {
  *       （可能是其他应用的数据或损坏的数据包）
  */
 void NetworkManager::processData(const QByteArray &data) {
+  if (m_rulesetId != RulesetId::Rmuc2026)
+    return;
   // 创建消息容器
   robomaster::RoboMasterMessage message;
 
@@ -1060,6 +1262,11 @@ void NetworkManager::startMqtt(const QString &brokerUri,
     connect(
         m_mqttManager, &MqttManager::connectionStateChanged, this,
         [this](bool connected) {
+          if (m_rulesetId != RulesetId::Rmuc2026) {
+            m_competitionStage = GameStage::NOT_STARTED;
+            m_competitionPaused = false;
+            syncCompetitionContext();
+          }
           if (connected) {
             qDebug()
                 << "NetworkManager: MQTT connected, subscribing to topics...";
@@ -1085,6 +1292,10 @@ void NetworkManager::startMqtt(const QString &brokerUri,
 
 void NetworkManager::stopMqtt() {
   if (m_mqttManager) {
+    if (m_rulesetId != RulesetId::Rmuc2026 && isMqttConnected()) {
+      m_keyboardFlushTimer.stop();
+      publishCompetitionKeyboard(m_competition.releaseInput());
+    }
     m_mqttManager->disconnect();
   }
 }
@@ -1096,6 +1307,12 @@ bool NetworkManager::isMqttConnected() const {
 void NetworkManager::subscribeToTopics() {
   if (!m_mqttManager)
     return;
+
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    for (const auto topic : ProtocolAdapter2027::topicsForRuleset(m_rulesetId).downlink)
+      m_mqttManager->subscribe(QString::fromLatin1(topic.data(), topic.size()), 1);
+    return;
+  }
 
   QStringList topics = {
       "GameStatus",             // 比赛全局状态
@@ -1131,8 +1348,92 @@ void NetworkManager::subscribeToTopics() {
   }
 }
 
+void NetworkManager::syncCompetitionContext() {
+  if (m_rulesetId == RulesetId::Rmuc2026)
+    return;
+  const int robotId = m_gameData ? m_gameData->getMyRobotId() : 0;
+  const auto stage = m_competitionPaused ? GameStage::NOT_STARTED : m_competitionStage;
+  const auto release = m_competition.setContext(
+      {m_rulesetId, competitionRole(robotId), stage, isMqttConnected(), m_competitionFocused});
+  const bool robotChanged = m_competitionRobotId != robotId;
+  m_competitionRobotId = robotId;
+  if (release || robotChanged) {
+    m_keyboardFlushTimer.stop();
+    publishCompetitionKeyboard(release ? *release : m_competition.releaseInput());
+    emit competitionInputReset();
+  }
+}
+
+bool NetworkManager::publishCompetition(const QString &topic, const std::string &bytes) {
+  if (!isMqttConnected())
+    return false;
+  const QByteArray payload(bytes.data(), static_cast<qsizetype>(bytes.size()));
+  const bool ok = m_mqttManager->publish(topic, payload, 1, 0);
+  if (ok)
+    emit dataSent(payload);
+  return ok;
+}
+
+bool NetworkManager::publishCompetitionKeyboard(const KeyboardMouseInput &input) {
+  if (!isMqttConnected())
+    return false;
+  robomaster2027::KeyboardMouseControl message;
+  message.set_mouse_x(input.mouseX);
+  message.set_mouse_y(input.mouseY);
+  message.set_mouse_z(input.mouseZ);
+  message.set_left_button_down(input.left);
+  message.set_right_button_down(input.right);
+  message.set_mid_button_down(input.middle);
+  message.set_keyboard_value(input.keyboard & 0xFFFFu);
+  m_lastKeyboardMouseControlAttemptMs = QDateTime::currentMSecsSinceEpoch();
+  m_lastKeyboardMouseX = input.mouseX;
+  m_lastKeyboardMouseY = input.mouseY;
+  m_lastKeyboardMouseZ = input.mouseZ;
+  m_lastKeyboardMouseLeftButtonDown = input.left;
+  m_lastKeyboardMouseRightButtonDown = input.right;
+  m_lastKeyboardMouseMidButtonDown = input.middle;
+  m_lastKeyboardMouseKeyboardValue = message.keyboard_value();
+  const bool ok = publishCompetition(QStringLiteral("KeyboardMouseControl"), message.SerializeAsString());
+  m_lastKeyboardMouseControlPublishOk = ok;
+  if (ok) {
+    ++m_totalKeyboardMouseControlSent;
+    m_lastKeyboardMouseControlSentMs = m_lastKeyboardMouseControlAttemptMs;
+  } else {
+    ++m_totalKeyboardMouseControlDropped;
+  }
+  return ok;
+}
+
+void NetworkManager::processCompetitionMessage(const QString &topic, const QByteArray &payload) {
+  const int robotId = m_gameData ? m_gameData->getMyRobotId() : 0;
+  const auto team = robotId >= 100 ? Team::Blue : robotId > 0 ? Team::Red : Team::None;
+  const auto message = ProtocolAdapter2027::decodeDownlink(
+      topic.toStdString(), std::string_view(payload.constData(), payload.size()),
+      team, competitionRole(robotId), m_mapDownlinkLayout);
+  if (!message)
+    return;
+  if (const auto *game = std::get_if<robomaster2027::GameStatus>(&*message)) {
+    if (game->has_current_stage()) {
+      const auto stage = game->current_stage();
+      m_competitionStage = stage <= static_cast<unsigned>(GameStage::SETTLEMENT)
+                               ? static_cast<GameStage>(stage) : GameStage::NOT_STARTED;
+    }
+    if (game->has_is_paused())
+      m_competitionPaused = game->is_paused();
+    syncCompetitionContext();
+
+    if (m_gameData)
+      m_gameData->updateCompetitionGameStatus(*game);
+  }
+  emit competitionMessageReceived(topic, *message);
+}
+
 void NetworkManager::processMqttMessage(const QString &topic,
                                         const QByteArray &payload) {
+  if (m_rulesetId != RulesetId::Rmuc2026) {
+    processCompetitionMessage(topic, payload);
+    return;
+  }
   if (!m_gameData)
     return;
 

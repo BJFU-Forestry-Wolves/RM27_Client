@@ -1,0 +1,55 @@
+{
+  "rulesets": [
+    "rmul_2027_3v3",
+    "rmul_2027_1v1"
+  ],
+  "schema": "robomaster_2027.proto",
+  "package": "robomaster2027",
+  "baseline": {
+    "document": "RoboMaster 2027 机甲大师高校系列赛通信协议",
+    "version": "V1.0.0",
+    "date": "2026-10-29",
+    "sha256": "109a5e2a82afd3f253a5ac15aef7bb5e0aa354c6b41e3a6ceca7fed889e619e1"
+  },
+  "status": "document-audited; field capture pending",
+  "compatibility": "rmuc_2026 retains robomaster.proto, protocol_manifest.json and sim/robomaster_pb2.py independently.",
+  "mqtt": {
+    "uplink": 9,
+    "downlink": 23,
+    "max_qos": 1
+  },
+  "pdf_conflicts_and_open_items": [
+    {
+      "pages": "65–67",
+      "detail": "MapClickInfo and MapClickCmd table swaps type/mode at #3/#6 relative to the code example. Configurable; CodeExample is the default."
+    },
+    {
+      "pages": "67–68",
+      "detail": "RadarInfoToClient table describes uint32 and nested records; example lacks a field number. Repeated RadarSingleRobotInfo #1 is a candidate pending capture."
+    },
+    {
+      "pages": "46–50, 81–83",
+      "detail": "Use binary MQTT payloads and QoS up to 1 from the main text. Appendix QoS 2, upstream subscription examples and localhost are illustrative."
+    },
+    {
+      "pages": "54–55, 57",
+      "detail": "R/B outpost statuses and event codes use distinct numberings. Status perspective and cumulative control score conversion need capture."
+    },
+    {
+      "pages": "33–34, 48, 66–67",
+      "detail": "Operator limits apply to MQTT uplink; serial retransmission and MQTT echo behavior differ."
+    },
+    {
+      "pages": "49, 70",
+      "detail": "Performance sync role descriptions disagree; preserve the optional sentry field."
+    },
+    {
+      "pages": "38, 49, 68",
+      "detail": "CustomByteBlock uses at most 300 opaque data bytes. Private camera framing is separate."
+    },
+    {
+      "pages": "35–36, 46, 54–55, 64, 71",
+      "detail": "Serial radar reserved names, UDP fragmentation details, bullet slots, buff semantics and CommonCommand parameters still need verification."
+    }
+  ]
+}

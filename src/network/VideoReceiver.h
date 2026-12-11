@@ -166,6 +166,7 @@ public:
 
   bool isListening() const { return m_listening.load(); }
   quint16 listeningPort() const { return m_listeningPort.load(); }
+  quint64 totalPacketsOver2027Limit() const { return m_packetsOver2027Limit.load(); }
   quint64 totalPacketsReceived() const { return m_totalPacketsReceived.load(); }
   quint64 totalBytesReceived() const { return m_totalBytesReceived.load(); }
   quint32 totalFramesAssembled() const { return m_totalFramesDecoded.load(); }
@@ -245,6 +246,7 @@ private:
   // 统计相关变量
   // ---------------------------------------------------------------------------
   std::atomic<quint64> m_totalBytesReceived; ///< 累计接收字节数
+  std::atomic<quint64> m_packetsOver2027Limit{0};
   std::atomic<quint64> m_totalPacketsReceived; ///< 累计接收包数
   std::atomic<quint32> m_totalFramesDecoded; ///< 累计完成帧数
   std::atomic<qint64> m_lastFrameMs;         ///< 最近一帧完成组装的时间戳（毫秒）

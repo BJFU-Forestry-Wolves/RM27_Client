@@ -87,6 +87,7 @@ public:
    * @return bool 订阅是否成功
    */
   bool subscribe(const QString &topic, int qos = 1);
+  bool unsubscribe(const QString &topic);
 
   /**
    * @brief 发布消息

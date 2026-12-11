@@ -672,6 +672,15 @@ void MainWindow::initializeCore() {
 
   // 初始化网络管理器
   m_networkManager = new NetworkManager(m_gameData, this);
+  connect(m_networkManager, &NetworkManager::competitionInputReset, this,
+          [this] { resetKeyboardMouseControlState(false); });
+  m_networkManager->setCompetitionInputFocused(isActiveWindow());
+  m_networkManager->setRulesetId(ConfigManager::instance().getRulesetId());
+  connect(qApp, &QGuiApplication::applicationStateChanged, m_networkManager,
+          [this](Qt::ApplicationState state) {
+            m_networkManager->setCompetitionInputFocused(state == Qt::ApplicationActive &&
+                                                         isActiveWindow());
+          });
 
 #ifdef RM_HAS_MQTT
   m_mqttReconnectTimer = new QTimer(this);
@@ -5115,6 +5124,10 @@ void MainWindow::handleMiniMapClick(qreal x, qreal y) {
   }
   m_miniMapMarkCooldownUntilMs = nowMs + 1500;
 
+  const auto &profile = RM::rulesetProfile(
+      m_networkManager ? m_networkManager->rulesetId() : RM::RulesetId::Rmuc2026);
+  const qreal worldX = normX * profile.battlefieldWidth;
+  const qreal worldY = normY * profile.battlefieldHeight;
   if (m_networkManager) {
 #ifndef RM_HAS_MQTT
     m_networkManager->sendMapMarking(static_cast<float>(normX),
@@ -5125,7 +5138,7 @@ void MainWindow::handleMiniMapClick(qreal x, qreal y) {
     if (m_networkManager->isMqttConnected()) {
       m_networkManager->sendMapClickInfo(
           static_cast<quint32>(currentMiniMapTargetRobotId()),
-          static_cast<float>(normX * 28.0), static_cast<float>(normY * 15.0),
+          static_cast<float>(worldX), static_cast<float>(worldY),
           m_pendingMiniMapMarkType, 0, 0, canBroadcastMiniMapCommand());
     }
 #endif
@@ -5137,8 +5150,8 @@ void MainWindow::handleMiniMapClick(qreal x, qreal y) {
                                      : QStringLiteral("当前机器人");
     m_battleMessage->showMessage(QStringLiteral("%1 -> %2 (%3m, %4m)")
                                      .arg(m_pendingMiniMapCommandLabel, scope)
-                                     .arg(normX * 28.0, 0, 'f', 1)
-                                     .arg(normY * 15.0, 0, 'f', 1));
+                                     .arg(worldX, 0, 'f', 1)
+                                     .arg(worldY, 0, 'f', 1));
   }
 }
 
@@ -5596,6 +5609,8 @@ void MainWindow::scheduleOutpostForward() {
 }
 
 void MainWindow::flushOutpostForward() {
+  if (m_networkManager && m_networkManager->rulesetId() != RM::RulesetId::Rmuc2026)
+    return;
   if (!m_gameData || !m_networkManager) return;
 
   // 判断敌方队伍
@@ -6614,6 +6629,11 @@ void MainWindow::updateSiloPanelVisibility() {
 
 // --- 全局事件过滤器 - 替代 event() 和 keyPressEvent() 处理全局快捷键 ---
 bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
+  if (obj == this && m_networkManager &&
+      (event->type() == QEvent::WindowActivate || event->type() == QEvent::WindowDeactivate)) {
+    m_networkManager->setCompetitionInputFocused(event->type() == QEvent::WindowActivate);
+  }
+
   if (event->type() == QEvent::Show) {
     if (QWidget *widget = qobject_cast<QWidget *>(obj);
         widget && isInputEventFromClientWindow(widget)) {

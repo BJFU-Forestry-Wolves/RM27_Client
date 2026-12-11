@@ -370,6 +370,8 @@ void VideoReceiver::onReadyRead() {
  */
 void VideoReceiver::processPacket(const QByteArray &packet,
                                   qint64 packetReceivedMs) {
+  if (packet.size() > 1400)
+    ++m_packetsOver2027Limit;
   // 详细日志开启时，每 100 个包记录一次包头摘要。
   static int packetCount = 0;
   if (verboseVideoLogEnabled() && packetCount++ % 100 == 0) {

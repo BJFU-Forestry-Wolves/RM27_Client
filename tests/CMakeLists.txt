@@ -35,6 +35,14 @@ add_executable(test_rmul2027_models unit/test_rmul2027_models.cpp)
 target_link_libraries(test_rmul2027_models PRIVATE RoboMasterClientLib)
 rm26_add_qt_test(TestRmul2027Models test_rmul2027_models)
 
+add_executable(test_protocol_2027 unit/test_protocol_2027.cpp)
+target_link_libraries(test_protocol_2027 PRIVATE RoboMasterClientLib protobuf::libprotobuf)
+rm26_add_qt_test(TestProtocol2027 test_protocol_2027)
+
+add_executable(test_competition_action_facade unit/test_competition_action_facade.cpp)
+target_link_libraries(test_competition_action_facade PRIVATE RoboMasterClientLib protobuf::libprotobuf)
+rm26_add_qt_test(TestCompetitionActionFacade test_competition_action_facade)
+
 add_executable(test_map_coordinate_mapper unit/test_map_coordinate_mapper.cpp)
 target_link_libraries(test_map_coordinate_mapper PRIVATE Qt6::Core Qt6::Test RoboMasterClientLib)
 rm26_add_qt_test(TestMapCoordinateMapper test_map_coordinate_mapper)

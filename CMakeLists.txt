@@ -248,7 +248,7 @@ else()
 endif()
 
 # Protobuf 代码生成
-file(GLOB PROTO_FILES "src/network/proto/*.proto")
+file(GLOB PROTO_FILES CONFIGURE_DEPENDS "src/network/proto/*.proto")
 # 手工声明生成步骤，规避 Visual Studio 下 protobuf::protoc 触发的 MSB8066。
 set(PROTO_SRCS)
 set(PROTO_HDRS)
@@ -304,6 +304,8 @@ set(SOURCES
     src/simulator/ProtocolSimulator.cpp
     src/network/Protocol.cpp
     src/network/NetworkManager.cpp
+    src/network/ProtocolAdapter2027.cpp
+    src/core/CompetitionActionFacade.cpp
     src/network/VideoReceiver.cpp
     src/network/VideoDatagramLogger.cpp
     src/network/VideoReceiver.h
@@ -364,6 +366,9 @@ set(HEADERS
     src/simulator/ProtocolSimulator.h
     src/network/Protocol.h
     src/network/NetworkManager.h
+    src/network/ProtocolAdapter2027.h
+    src/core/CompetitionActionFacade.h
+    src/core/CompetitionActionTypes.h
     src/network/CRC.h
     src/network/MqttManager.h
     src/network/MqttLogger.h

@@ -4,6 +4,26 @@
 #include <string_view>
 #include <vector>
 
+/**
+ * @enum GameStage
+ * @brief 比赛阶段枚举
+ * @details 按 2026 和 2027 协议的阶段编号定义。
+ *          0: 未开始比赛
+ *          1: 准备阶段
+ *          2: 十五秒裁判系统自检阶段
+ *          3: 五秒倒计时
+ *          4: 比赛中
+ *          5: 比赛结算中
+ */
+enum class GameStage {
+  NOT_STARTED = 0, // 未开始比赛
+  PREPARATION = 1, // 准备阶段
+  SELF_CHECK = 2,  // 十五秒裁判系统自检阶段
+  COUNTDOWN = 3,   // 五秒倒计时
+  BATTLE = 4,      // 比赛中
+  SETTLEMENT = 5   // 比赛结算中
+};
+
 namespace RM {
 
 enum class RulesetId { Rmuc2026, Rmul2027_3v3, Rmul2027_1v1 };
