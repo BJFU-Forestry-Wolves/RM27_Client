@@ -1,7 +1,8 @@
 {
     "app_settings": {
         "client_name": "RM26 Custom Client",
-        "version": "1.0.0"
+        "version": "1.0.0",
+        "ruleset_id": "rmuc_2026"
     },
     "window": {
         "min_width": 1280,

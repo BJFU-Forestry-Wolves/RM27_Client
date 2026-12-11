@@ -26,6 +26,19 @@ add_test(
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_linux_sim_dependency_hint.sh
 )
 
+# 赛项档案、领域模型与地图坐标转换测试
+add_executable(test_ruleset_profile unit/test_ruleset_profile.cpp)
+target_link_libraries(test_ruleset_profile PRIVATE RoboMasterClientLib)
+rm26_add_qt_test(TestRulesetProfile test_ruleset_profile)
+
+add_executable(test_rmul2027_models unit/test_rmul2027_models.cpp)
+target_link_libraries(test_rmul2027_models PRIVATE RoboMasterClientLib)
+rm26_add_qt_test(TestRmul2027Models test_rmul2027_models)
+
+add_executable(test_map_coordinate_mapper unit/test_map_coordinate_mapper.cpp)
+target_link_libraries(test_map_coordinate_mapper PRIVATE Qt6::Core Qt6::Test RoboMasterClientLib)
+rm26_add_qt_test(TestMapCoordinateMapper test_map_coordinate_mapper)
+
 # 比赛状态测试
 add_executable(test_game_data unit/test_game_data.cpp)
 target_link_libraries(test_game_data PRIVATE Qt6::Core Qt6::Test RoboMasterClientLib)

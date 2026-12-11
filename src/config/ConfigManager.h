@@ -13,6 +13,7 @@
 
 #include "ConfigLoader.h"
 #include "ConfigValidator.h"
+#include "core/RulesetProfile.h"
 #include <QDebug>
 #include <QFile>
 #include <QJsonDocument>
@@ -40,6 +41,7 @@ public:
   // 应用配置访问器
   QString getAppName() const;
   QString getAppVersion() const;
+  RM::RulesetId getRulesetId() const;
   QString getUIText(const QString &key) const;
 
   // 网络配置访问器

@@ -332,6 +332,8 @@ set(SOURCES
     # 战术分析管线
     src/core/DataFreshnessGuard.cpp
     src/core/MapCoordinateMapper.cpp
+    src/core/RulesetProfile.cpp
+    src/core/Rmul2027Models.cpp
     src/core/ThreatRanker.cpp
     src/core/TacticalAnalyzer.cpp
     src/core/ExecutionFusion.cpp
@@ -383,6 +385,8 @@ set(HEADERS
     src/core/TacticalSnapshot.h
     src/core/DataFreshnessGuard.h
     src/core/MapCoordinateMapper.h
+    src/core/RulesetProfile.h
+    src/core/Rmul2027Models.h
     src/core/ThreatRanker.h
     src/core/TacticalAnalyzer.h
     src/core/ExecutionFusion.h

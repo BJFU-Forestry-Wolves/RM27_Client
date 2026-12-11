@@ -54,6 +54,12 @@ bool ConfigManager::loadConfig(const QString &configPath) {
     return false;
   }
 
+  const auto ruleset = newConfig["app_settings"].toObject().value("ruleset_id");
+  if (!ruleset.isUndefined() && !RM::rulesetIdFromString(ruleset.toString().toStdString())) {
+    qWarning() << "无效的 app_settings.ruleset_id";
+    return false;
+  }
+
   m_config = newConfig;
   qDebug() << "配置文件加载成功";
 
@@ -93,6 +99,11 @@ QString ConfigManager::getAppName() const {
 
 QString ConfigManager::getAppVersion() const {
   return m_config["app_settings"].toObject()["version"].toString("1.0.0");
+}
+
+RM::RulesetId ConfigManager::getRulesetId() const {
+  const auto id = m_config["app_settings"].toObject().value("ruleset_id").toString();
+  return RM::rulesetIdFromString(id.toStdString()).value_or(RM::RulesetId::Rmuc2026);
 }
 
 QString ConfigManager::getUIText(const QString &key) const {

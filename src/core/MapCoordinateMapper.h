@@ -7,6 +7,8 @@
 
 namespace RM {
 
+struct RulesetProfile;
+
 /// 战场坐标 ↔ 地图坐标转换器。
 /// 统一维护坐标映射, QML 只拿换算后的 mapX/mapY 画点。
 class MapCoordinateMapper : public QObject {
@@ -17,12 +19,17 @@ public:
 
     /// 设置战场物理尺寸 (默认 28m × 15m)
     void setBattlefieldSize(float width, float height);
-    float battlefieldWidth() const { return m_battlefieldW; }
-    float battlefieldHeight() const { return m_battlefieldH; }
+    float battlefieldWidth() const;
+    float battlefieldHeight() const;
+
+    /// 应用赛项后启用边界裁剪。未标定的像素转换返回非有限坐标。
+    void applyRuleset(const RulesetProfile &profile);
+    bool isCalibrated() const;
+    void setViewFlipped(bool flipped);
 
     /// 设置小地图显示区域 (像素)
     void setMapRect(const QRectF &rect);
-    QRectF mapRect() const { return m_mapRect; }
+    QRectF mapRect() const;
 
     /// 战场坐标 (米) → 地图像素坐标
     QPointF battlefieldToMap(float fieldX, float fieldY) const;
@@ -42,6 +49,12 @@ public:
     static constexpr float DEFAULT_BATTLEFIELD_H = 15.0f;
 
 private:
+    bool hasValidBattlefield() const;
+    bool hasValidMapRect() const;
+    QPointF transformNormalized(double x, double y) const;
+
+    bool m_clipToBounds = false;
+    bool m_viewFlipped = false;
     float m_battlefieldW = DEFAULT_BATTLEFIELD_W;
     float m_battlefieldH = DEFAULT_BATTLEFIELD_H;
     QRectF m_mapRect;
