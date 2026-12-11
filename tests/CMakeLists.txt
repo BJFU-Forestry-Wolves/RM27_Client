@@ -36,7 +36,7 @@ target_link_libraries(test_rmul2027_models PRIVATE RoboMasterClientLib)
 rm26_add_qt_test(TestRmul2027Models test_rmul2027_models)
 
 add_executable(test_match_state_view unit/test_match_state_view.cpp)
-target_link_libraries(test_match_state_view PRIVATE RoboMasterClientLib protobuf::libprotobuf)
+target_link_libraries(test_match_state_view PRIVATE Qt6::Core Qt6::Test RoboMasterClientLib protobuf::libprotobuf)
 rm26_add_qt_test(TestMatchStateView test_match_state_view)
 
 add_executable(test_protocol_2027 unit/test_protocol_2027.cpp)
