@@ -1,15 +1,10 @@
-# RM26 Custom Client — RoboMaster Operator Client and Simulator
+# RM27 Custom Client — RoboMaster 2027 Operator Client and Simulator
 
 [简体中文](README.md) · [English](README.en.md)
 
-A custom operator client and battlefield information terminal for RoboMaster competition. It turns
-match state, robot telemetry, radar, and multiple video feeds into one actionable tactical picture.
-It also includes a standalone simulator so developers can exercise the main data paths without a
-complete field or physical robots.
+This repository (`BJFU-Forestry-Wolves/RM27_Client`) is developed on top of Fudan University Nebula EGA's open-source [RM26_Client](https://github.com/ClearWei/RM26_Client) to support the **RoboMaster 2027 University League (RMUL 2027 3V3 & Infantry 1V1)** while preserving `rmuc_2026` compatibility.
 
-The project grew out of Fudan University Nebula EGA's training and competition work during the 2026
-season. It has evolved around operator attention, graceful degradation, and evidence-based
-development.
+The upstream base project grew out of Fudan University Nebula EGA's training and competition work during the 2026 season, evolving around operator attention, graceful degradation, and evidence-based development.
 
 > [!IMPORTANT]
 > The project source code is released under the [MIT License](LICENSE). The maintainers have
@@ -19,6 +14,14 @@ development.
 
 This project is independently developed by a community team, with no affiliation or official
 partnership with DJI or RoboMaster. RoboMaster, DJI, and related marks belong to their respective owners.
+
+## RMUL 2027 Additions
+
+- **Multi-ruleset profiles (`RulesetProfile`):** Supports `rmul_2027_3v3`, `rmul_2027_1v1`, and `rmuc_2026` via `app_settings.ruleset_id` or disconnected settings switch.
+- **2027 Protocol Schema & Adapter:** Independent [robomaster_2027.proto](src/network/proto/robomaster_2027.proto) (32 unique MQTT topics, explicit `optional` presence) and [ProtocolAdapter2027.h](src/network/ProtocolAdapter2027.h), keeping 2026 `robomaster.proto` intact.
+- **Input Gating & 75 Hz Scheduler:** [CompetitionActionFacade.h](src/core/CompetitionActionFacade.h) enforces 75 Hz keyboard/mouse throttling, focus-loss neutral frames, 5-second countdown lockout, 3V3 sentry remote-control lock, and 60B `CustomControl` checks.
+- **RMUL Domain Models & UI:** [Rmul2027Models.h](src/core/Rmul2027Models.h) and [MatchStateView.h](src/core/MatchStateView.h) drive 3V3 control zones/score, heavy 42mm assembly, supply-zone 10-coin ammo exchange, 30s invincibility vs. weakness separation, 1V1 120s/damage-heal display, and referee penalty video obscuration.
+- **Standalone 2027 Simulator:** [rmul_2027_engine.py](sim/server/rmul_2027_engine.py) adds deterministic 3V3/1V1 simulation and 1400B UDP fragmentation (`./sim/run_sim.sh --ruleset rmul_2027_3v3 --no-video --mqtt-port 3333`). It is an independent protocol peer for off-field testing, not the official DJI competition engine.
 
 ## One-minute overview
 

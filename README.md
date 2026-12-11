@@ -1,13 +1,10 @@
-# RM26 Custom Client — RoboMaster 自定义客户端与模拟器
+# RM27 Custom Client — RoboMaster 2027 自定义终端与模拟器
 
 [简体中文](README.md) · [English](README.en.md)
 
-面向 RoboMaster 赛场的自定义操作客户端与战场信息终端。它把赛事状态、机器人、雷达和
-多路图传组织成一张可操作的战场态势，并提供独立模拟器，让没有完整场地和实车的开发者也能
-调试主要数据链路。
+本仓库（`BJFU-Forestry-Wolves/RM27_Client`）基于复旦大学星云 EGA 战队开源的 [RM26_Client](https://github.com/ClearWei/RM26_Client) 进行二次开发，面向 **RoboMaster 2027 高校联盟赛（RMUL 2027 3V3 对抗赛 & 步兵 1V1 对抗赛）** 提供自定义操作客户端与独立协议模拟器，同时保留 `rmuc_2026` 兼容配置。
 
-项目由复旦大学星云 EGA 在 2026 赛季的训练和比赛中持续迭代，围绕操作手注意力、异常降级和
-可验证开发形成了一套完整的桌面端系统。
+原底座项目由复旦大学星云 EGA 在 2026 赛季的训练和比赛中持续迭代，围绕操作手注意力、异常降级和可验证开发形成了一套完整的桌面端系统。
 
 > [!IMPORTANT]
 > 项目源代码采用 [MIT License](LICENSE)。随本次源码发布的素材已由维护者确认可以公开，
@@ -15,6 +12,20 @@
 
 本项目由社区团队独立开发，与 DJI 或 RoboMaster 无隶属或官方合作关系。RoboMaster、DJI 及
 相关标识的权利归其各自权利人所有。
+
+## 2027 联盟赛适配新增内容（RM27 分支演进）
+
+| 模块 | 新增 / 改造内容 | 主要源码位置 |
+| --- | --- | --- |
+| 多赛制档案 | 支持 `rmul_2027_3v3`、`rmul_2027_1v1` 与 `rmuc_2026` 切换（启动配置 `app_settings.ruleset_id` 或设置页断线切换） | [RulesetProfile.h](src/core/RulesetProfile.h)、[ConfigManager.cpp](src/config/ConfigManager.cpp) |
+| 2027 独立协议契约 | 按《2027 通信协议 V1.0.0》新增 32 Topic / 33 消息独立 Schema、explicit `optional` presence 解析与可配置地图映射 | [robomaster_2027.proto](src/network/proto/robomaster_2027.proto)、[ProtocolAdapter2027.h](src/network/ProtocolAdapter2027.h) |
+| 输入门控与 75Hz 调度 | 统一 C++ 动作授权：75Hz 键鼠单调时钟调度、5 秒倒计时禁控、失焦中性帧优先释放、3V3 哨兵禁人工遥控、60B `CustomControl` 校验 | [CompetitionActionFacade.h](src/core/CompetitionActionFacade.h)、[NetworkManager.cpp](src/network/NetworkManager.cpp) |
+| RMUL 领域模型与状态聚合 | 3V3 三区进度与 600 控制度/逆风补偿、重装装配与有效首发/42mm 风险、补给兑换防重放、30s 无敌与虚弱分离、视频处罚遮挡 | [Rmul2027Models.h](src/core/Rmul2027Models.h)、[MatchStateView.h](src/core/MatchStateView.h) |
+| 界面与地图坐标统一 | 顶部栏控制度/1V1 血条切换、`12×8m` / `5×5m` 统一坐标映射、3V3 10 金币批次补给面板、主图传处罚遮挡 | [TopInfoBar.qml](src/qml/TopInfoBar.qml)、[MiniMap.qml](src/qml/MiniMap.qml)、[ExchangePanel.qml](src/qml/ExchangePanel.qml) |
+| 2027 Python 模拟器 | 独立 RMUL 2027 3V3/1V1 规则引擎、2027 Protobuf 收发、1400B UDP 图传分片及 Web 控制台注入（`--ruleset`） | [rmul_2027_engine.py](sim/server/rmul_2027_engine.py)、[mqtt_publisher.py](sim/server/mqtt_publisher.py) |
+
+> [!NOTE]
+> `sim/` 为对照通信协议独立编写的测试对端，**并非** DJI 官方赛事引擎。当前已通过本地自动化测试与模拟联调；正式比赛兼容性仍需在官方 2027 赛事引擎与实体终端（1080p60 图传、75Hz 输入、硬件预检录）环境中验证。
 
 ## 一分钟了解项目
 
@@ -135,7 +146,17 @@ Docker 构建也会排除本地配置；使用 Compose 启动前必须先准备�
 `video.stream_url` 中的 UDP 端口；英雄工业相机复用 MQTT `CustomByteBlock`，不需要第二个 UDP
 端口。
 
-使用仓库预设：
+```bash
+# Ubuntu 24.04 / WSL2 快速联调（RMUL 2027 3V3 示例）
+# 1) 启动 2027 模拟器（自动拉起本机 Mosquitto，Web 控制台 http://127.0.0.1:8000）
+./sim/run_sim.sh --ruleset rmul_2027_3v3 --no-video --mqtt-port 3333
+
+# 2) 启动客户端（可在 config.json 设置 app_settings.ruleset_id 为 "rmul_2027_3v3" 或 "rmul_2027_1v1"）
+#    WSL2 / X11 桌面环境建议使用 xcb 平台插件，若无声卡设备可加 RM_DISABLE_AUDIO=1
+QT_QPA_PLATFORM=xcb RM_DISABLE_AUDIO=1 ./build/ci/RoboMasterClient2025
+```
+
+使用仓库预设构建：
 
 ```bash
 cmake --preset release
@@ -193,7 +214,9 @@ python3 -m venv sim/.venv
 source sim/.venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e sim
+# 2027 3V3 / 1V1 模拟器示例（如需 2026 模式可传入 --ruleset rmuc_2026 或省略）
 ./sim/run_sim.sh \
+  --ruleset rmul_2027_3v3 \
   --no-video \
   --mqtt-host 127.0.0.1 \
   --mqtt-port 3333 \
@@ -301,7 +324,7 @@ macOS、Windows、Linux 安装包或模拟器 wheel。
 | 发行方式 | 仅源码归档 | 不提供下载即用的客户端安装包或模拟器 wheel |
 | 素材权属 | 10 组素材快照列入公开台账 | 授权范围以 [ASSET_LICENSES.md](ASSET_LICENSES.md) 登记的固定快照为准 |
 | 仓库历史 | 公开仓库从审阅后的源码快照开始 | 内部研发记录、任务文件和本地日志不属于开源内容 |
-| 模拟器测试 | 提供 Python 与 JavaScript 测试 | Broker、视频和客户端显示需要另外完成端到端验证 |
+| 仓库 | Ubuntu 24.04 WSL2 验证 | 33 项 C++/Qt 测试、`qmllint`（修改 QML 文件）、37 项模拟器测试与本地 Mosquitto 联调通过 |
 | 验证范围 | macOS 本机构建与 Ubuntu 24.04 CI | 其他系统、网络和比赛环境应按实际部署条件复核 |
 
 发布模式和验收条件见[开源发行与打包契约](docs/maintainers/packaging-contract.md)，素材状态见
