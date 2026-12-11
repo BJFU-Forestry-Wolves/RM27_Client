@@ -34,6 +34,7 @@ class UDPSender:
         self.current_robot_id = int(current_robot_id or 1)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.running = False
+        self.enabled = True
         self.seq = 0
 
     def start(self):
@@ -45,6 +46,9 @@ class UDPSender:
 
     def _send_loop(self):
         while self.running:
+            if not self.enabled:
+                time.sleep(0.1)
+                continue
             try:
                 state = self.state_manager.get_state()
                 self._send_game_status(

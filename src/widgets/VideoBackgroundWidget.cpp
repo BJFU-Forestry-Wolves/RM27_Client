@@ -2,6 +2,7 @@
 #include <QAudioOutput>
 #include <QDateTime>
 #include <QDebug>
+#include <QFont>
 #include <QMetaObject>
 #include <QPainter>
 #include <QRandomGenerator>
@@ -261,9 +262,25 @@ void VideoBackgroundWidget::resizeEvent(QResizeEvent *event) {
   refreshScaledFrameLocked();
 }
 
+void VideoBackgroundWidget::setRestrictionText(const QString &text) {
+  if (m_restrictionText == text)
+    return;
+  m_restrictionText = text;
+  update();
+}
+
 void VideoBackgroundWidget::paintEvent(QPaintEvent *event) {
   Q_UNUSED(event);
   QPainter painter(this);
+  if (!m_restrictionText.isEmpty()) {
+    painter.fillRect(rect(), Qt::black);
+    painter.setPen(Qt::white);
+    QFont labelFont = painter.font();
+    labelFont.setPixelSize(24);
+    painter.setFont(labelFont);
+    painter.drawText(rect(), Qt::AlignCenter, m_restrictionText);
+    return;
+  }
 
   QImage scaledFrame;
   QImage presentedFrame;

@@ -56,7 +56,19 @@ Rectangle {
     // qmllint disable unqualified
     readonly property var matchView: typeof matchStateView !== "undefined" ? matchStateView : null
     // qmllint enable unqualified
+    readonly property bool rmulPerformance: !!root.matchView && root.matchView.isRmul2027
+    readonly property var infantryPerformance: root.matchView ? root.matchView.infantryPerformance : ({})
+    readonly property bool canEditPerformance: !root.rmulPerformance || !!root.infantryPerformance.editable
     signal rulesetRequested(string rulesetId)
+
+    onInfantryPerformanceChanged: {
+        if (!root.rmulPerformance)
+            return
+        if (root.infantryPerformance.chassis)
+            root.applyComboTextSilently(chassisTypeCombo, root.infantryPerformance.chassis === 2 ? "功率优先" : "血量优先")
+        if (root.infantryPerformance.shooter)
+            root.applyComboTextSilently(launchTypeCombo, root.infantryPerformance.shooter === 2 ? "爆发优先" : "冷却优先")
+    }
 
     onSelectedRobotTypeChanged: {
         clearRobotShortcutSelection()
@@ -145,7 +157,7 @@ Rectangle {
     }
 
     function emitPerformanceSelectionIfReady() {
-        if (!performanceControlsReady)
+        if (!performanceControlsReady || root.rmulPerformance)
             return
 
         var shooter = shooterSelectionValue(launchTypeCombo.currentText)
@@ -469,7 +481,8 @@ Rectangle {
                     spacing: root.height * 0.03
 
                     Text {
-                        text: "性能设置"
+                        text: !root.rmulPerformance ? "性能设置" :
+                              root.canEditPerformance ? "性能设置 · 准备阶段" : "性能设置 · 已锁定"
                         color: "white"
                         font.bold: true
                         font.pixelSize: root.height * 0.04
@@ -490,7 +503,13 @@ Rectangle {
                             id: chassisTypeCombo
                             Layout.fillWidth: true
                             Layout.preferredHeight: root.comboBoxHeight
-                            model: ["初始设置", "血量优先", "功率优先","英雄近战优先","英雄远程优先"]
+                            enabled: root.canEditPerformance
+                            model: root.rmulPerformance ? ["血量优先", "功率优先"] :
+                                   ["初始设置", "血量优先", "功率优先", "英雄近战优先", "英雄远程优先"]
+                            onActivated: {
+                                if (root.rmulPerformance)
+                                    root.performanceSelectionChanged(0, root.chassisSelectionValue(currentText), 0)
+                            }
                             onCurrentTextChanged: {
                                 if (root.chassisSelectionText !== chassisTypeCombo.currentText)
                                     root.chassisSelectionText = chassisTypeCombo.currentText    //保持底盘类型文本与选择框内一致
@@ -527,7 +546,13 @@ Rectangle {
                             id: launchTypeCombo
                             Layout.fillWidth: true
                             Layout.preferredHeight: root.comboBoxHeight
-                            model: ["初始设置", "冷却优先", "爆发优先","英雄近战优先","英雄远程优先"]
+                            enabled: root.canEditPerformance
+                            model: root.rmulPerformance ? ["冷却优先", "爆发优先"] :
+                                   ["初始设置", "冷却优先", "爆发优先", "英雄近战优先", "英雄远程优先"]
+                            onActivated: {
+                                if (root.rmulPerformance)
+                                    root.performanceSelectionChanged(root.shooterSelectionValue(currentText), 0, 0)
+                            }
                             onCurrentTextChanged: {
                                 if (root.shooterSelectionText !== launchTypeCombo.currentText)
                                     root.shooterSelectionText = launchTypeCombo.currentText

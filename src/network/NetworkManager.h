@@ -435,7 +435,8 @@ private:
   void subscribeToTopics();
   void syncCompetitionContext();
   void processCompetitionMessage(const QString &topic, const QByteArray &payload);
-  bool publishCompetition(const QString &topic, const std::string &payload);
+  bool publishCompetition(const QString &topic, const std::string &payload, int qos = 1);
+  void scheduleCompetitionKeyboardFlush();
   bool publishCompetitionKeyboard(const KeyboardMouseInput &input);
 
   CompetitionActionFacade m_competition;

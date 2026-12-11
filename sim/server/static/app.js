@@ -33,6 +33,11 @@ if (!hasSocketIo || !hasVue) {
     el: '#app',
     data: {
         connected: false,
+        ruleset: 'rmuc_2026',
+        rmul: null,
+        rmulRobotId: 0,
+        rmulDamage: 30,
+        rmulError: '',
         currentRobotId: 1, // 当前登录机器人 ID
         baseTeam: 'red',
         outpostTeam: 'red',
@@ -599,6 +604,9 @@ if (!hasSocketIo || !hasVue) {
         });
 
         socket.on('update', (data) => {
+            if (data.ruleset !== this.ruleset) this.rmulRobotId = 0;
+            this.ruleset = data.ruleset || 'rmuc_2026';
+            this.rmul = data.rmul || null;
             // 如果后端有 currentRobotId，同步过来
             if (data.currentRobotId !== undefined && data.currentRobotId !== null) {
                 this.currentRobotId = parseInt(data.currentRobotId);
@@ -786,8 +794,41 @@ if (!hasSocketIo || !hasVue) {
         }
     },
     methods: {
+        async rmulRequest(url, data) {
+            this.rmulError = '';
+            try {
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+                const body = await response.json();
+                if (!response.ok) throw new Error(body.detail || response.statusText);
+                return body;
+            } catch (error) {
+                this.rmulError = error.message;
+                return null;
+            }
+        },
+        async changeRuleset(ruleset) {
+            const result = await this.rmulRequest('/api/ruleset', {ruleset});
+            if (!result) return;
+            this.ruleset = result.ruleset;
+            this.rmul = result.rmul;
+            this.rmulRobotId = 0;
+        },
+        async sendRmul(action, values = {}) {
+            const result = await this.rmulRequest('/api/rmul/event', {
+                action, robot_id: this.effectiveRmulRobotId, ...values
+            });
+            if (result && result.ruleset === this.ruleset) this.rmul = result;
+        },
         // 当前机器人改变时触发
         onCurrentRobotChanged() {
+            if (this.rmul) {
+                this.sendRmul('operator', {robot_id: this.currentRobotId});
+                return;
+            }
             // 保存到 localStorage
             localStorage.setItem('currentRobotId', this.currentRobotId.toString());
             // 发送给服务器
@@ -2687,6 +2728,14 @@ if (!hasSocketIo || !hasVue) {
         }
     },
     computed: {
+        effectiveRmulRobotId() {
+            if (!this.rmul) return this.currentRobotId;
+            const id = this.rmulRobotId || this.currentRobotId;
+            return this.rmul.robots[id] ? id : Number(Object.keys(this.rmul.robots)[0]);
+        },
+        rmulRobot() {
+            return this.rmul && this.rmul.robots[this.effectiveRmulRobotId];
+        },
         simulationState() {
             return this.normalizeSimulationState(this.simulationStatus.state, this.simulationStatus);
         },

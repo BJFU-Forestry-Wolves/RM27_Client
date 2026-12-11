@@ -44,7 +44,7 @@ public:
     QVariantMap controlScore() const;
     QVariantList controlZones() const;
     QVariantMap heavyAssembly() const;
-    QVariantMap infantryPerformance() const { return m_infantry; }
+    QVariantMap infantryPerformance() const;
     QVariantMap sentryStatus() const;
     QVariantMap respawnStatus() const { return m_respawnStatus; }
     QVariant invincibilityRemainingSec() const;
@@ -62,6 +62,10 @@ public:
                          LogicalRole selfRole, SampleTime now);
     void observeControlScore(const ControlScoreState &score);
     void observeControlZone(const ControlZoneState &zone);
+    bool presentationBlocked() const;
+    bool submitExchange(LogicalRole role, AmmoCaliber caliber, int rounds, SampleTime now);
+    bool takeExchangeForPublish(AmmoCaliber caliber, int rounds);
+    void setRefereeConnected(bool connected);
     void setOrdinaryStreamLost(bool lost);
 
 signals:
@@ -89,6 +93,16 @@ private:
     SampleTime m_now{};
     QTimer m_expiryTimer;
     RmulTransactionTracker m_transaction;
+    bool m_paused = false;
+    bool m_refereeConnected = false;
+    LogicalRole m_role = LogicalRole::Unknown;
+    QVariant m_ammo;
+    std::optional<SampleTime> m_supplyUntil, m_exchangeDeadline;
+    std::uint64_t m_exchangeId = 0;
+    std::optional<unsigned> m_exchangeRobotId;
+    std::optional<AmmoExchangeRequest> m_exchangeToPublish;
+    int m_exchangeBalance = 0, m_exchangeAmmo = 0;
+    void confirmExchange();
 };
 
 } // namespace RM

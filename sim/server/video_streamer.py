@@ -53,7 +53,7 @@ class VideoStreamer:
     HEADER_FORMAT = "!HHI"
     HEADER_SIZE = 8  # 2 + 2 + 4 = 8 字节
 
-    def __init__(self, target_ip="127.0.0.1", port=3334, video_dir=None):
+    def __init__(self, target_ip="127.0.0.1", port=3334, video_dir=None, max_payload_size=None):
         """
         初始化推流器
         :param target_ip: 目标 IP 地址 (客户端)
@@ -62,6 +62,10 @@ class VideoStreamer:
         """
         self.target_ip = target_ip
         self.port = port
+        self.max_payload_size = (self.MAX_PAYLOAD_SIZE - self.HEADER_SIZE
+                                 if max_payload_size is None else max_payload_size)
+        if not 1 <= self.max_payload_size <= 65507 - self.HEADER_SIZE:
+            raise ValueError("Invalid UDP video fragment payload size")
         self.script_dir = Path(__file__).resolve().parent
         self.project_root = self.script_dir.parent.parent
         self.video_dir = self._resolve_path(video_dir or "sim/server/video")
@@ -326,7 +330,7 @@ class VideoStreamer:
             当前帧总字节数（4 字节）
         """
         data_len = len(data)
-        max_chunk_data = self.MAX_PAYLOAD_SIZE - self.HEADER_SIZE
+        max_chunk_data = self.max_payload_size
         total_chunks = (data_len + max_chunk_data - 1) // max_chunk_data
 
         for chunk_id in range(total_chunks):

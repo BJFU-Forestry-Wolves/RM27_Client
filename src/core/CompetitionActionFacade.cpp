@@ -96,6 +96,14 @@ std::optional<KeyboardMouseInput> CompetitionActionFacade::submitKeyboard(
     return flushKeyboard(nowUs);
 }
 
+CompetitionActionFacade::Microseconds CompetitionActionFacade::keyboardDelayUs(Microseconds nowUs) const {
+    if (!m_keyboardAt || ready(m_keyboardAt, nowUs, InputIntervalUs))
+        return 0;
+    if (nowUs <= *m_keyboardAt)
+        return InputIntervalUs;
+    return InputIntervalUs - (nowUs - *m_keyboardAt);
+}
+
 std::optional<KeyboardMouseInput> CompetitionActionFacade::flushKeyboard(Microseconds nowUs) {
     if (!m_pending || !manualControl() || !ready(m_keyboardAt, nowUs, InputIntervalUs))
         return std::nullopt;
@@ -126,7 +134,7 @@ bool CompetitionActionFacade::allowCommonCommand(std::uint32_t type, Microsecond
     const auto &profile = rulesetProfile(m_context.ruleset);
     bool allowed = false;
     switch (type) {
-    case 1: allowed = profile.ammo17mm && (profile.id == RulesetId::Rmuc2026 || role->supplyAmmoExchange); break;
+    case 1: allowed = profile.ammo17mm && (profile.id == RulesetId::Rmuc2026 || role->role == LogicalRole::Infantry); break;
     case 2: allowed = profile.ammo42mm && role->role == LogicalRole::Heavy; break;
     case 3:
     case 4: allowed = profile.features.respawn; break;
@@ -138,6 +146,15 @@ bool CompetitionActionFacade::allowCommonCommand(std::uint32_t type, Microsecond
 
 bool CompetitionActionFacade::allowPerformanceSelection(
     const PerformanceSelection &selection, Microseconds nowUs) {
+    if (m_context.ruleset != RulesetId::Rmuc2026) {
+        return m_context.ruleset == RulesetId::Rmul2027_3v3 && m_context.connected &&
+               m_context.focused && m_context.stage == GameStage::PREPARATION &&
+               m_context.role == LogicalRole::Infantry && !selection.sentry_control &&
+               (selection.shooter || selection.chassis) &&
+               (!selection.shooter || (*selection.shooter >= 1 && *selection.shooter <= 2)) &&
+               (!selection.chassis || (*selection.chassis >= 1 && *selection.chassis <= 2)) &&
+               take(m_commandAt, nowUs, 100000);
+    }
     const auto *role = activeRole();
     if (!role || (!selection.shooter && !selection.chassis && !selection.sentry_control))
         return false;

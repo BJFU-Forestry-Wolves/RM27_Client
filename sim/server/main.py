@@ -29,11 +29,12 @@ import threading
 
 import socketio
 import uvicorn
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from server.mqtt_publisher import MQTTPublisher
+from server.rmul_2027_engine import RULESETS, Rmul2027Engine
 from server.match_simulation_engine import MatchSimulationEngine
 
 from server.state_manager import StateManager
@@ -103,7 +104,10 @@ parser.add_argument(
     default=getenv_int("RM_SIM_CURRENT_ROBOT_ID", getenv_int("RM_CLIENT_ROBOT_ID", 1)),
     help="Current operator robot ID used for MQTT perspective and current robot data (default: 1)",
 )
+parser.add_argument("--ruleset", choices=RULESETS, default=RULESETS[0])
 args = parser.parse_args()
+rmul_lock = threading.RLock()
+rmul_engine = Rmul2027Engine(args.ruleset) if args.ruleset != RULESETS[0] else None
 
 print(f"Target IP: {args.target_ip}")
 print(f"MQTT Broker: {args.mqtt_host}:{args.mqtt_port}")
@@ -125,6 +129,8 @@ try:
         broker_host=args.mqtt_host,
         broker_port=args.mqtt_port,
         current_robot_id=args.current_robot_id,
+        rmul_engine=rmul_engine,
+        rmul_lock=rmul_lock,
     )
     mqtt_started = mqtt_publisher.start()
     if mqtt_started:
@@ -141,14 +147,16 @@ if enable_udp_sender:
     udp_sender = UDPSender(
         state_manager, host=args.target_ip, current_robot_id=args.current_robot_id
     )
-    if not mqtt_started and not args.enable_udp_sender:
+    udp_sender.enabled = rmul_engine is None
+    if not mqtt_started and not args.enable_udp_sender and udp_sender.enabled:
         print("UDP Sender: MQTT unavailable, fallback enabled on port 3333")
 # UDPReceiver: 负责接收客户端的指令 (可选，默认禁用以避免端口冲突)
 udp_receiver = None
 if args.enable_receiver:
     udp_receiver = UDPReceiver(state_manager)
 # VideoStreamer: 负责视频流的模拟和发送
-video_streamer = VideoStreamer(target_ip=args.target_ip)
+video_streamer = VideoStreamer(target_ip=args.target_ip,
+                               max_payload_size=1392 if rmul_engine else None)
 # IndustrialCameraStreamer：通过 MQTT 推送工业相机 H.264 码流，供 HeroVideoWidget 使用
 industrial_camera_streamer = IndustrialCameraStreamer(mqtt_publisher=mqtt_publisher)
 # MatchSimulationEngine 以 10 Hz 推进可重复的一键赛事演示时间线。
@@ -171,6 +179,12 @@ industrial_camera_streamer.start()
 def _build_console_state():
     """构造 Web 控制台统一状态，确保视频与工业相机状态总是一起返回。"""
     state = state_manager.get_state()
+    with rmul_lock:
+        state["ruleset"] = args.ruleset
+        state["rmul"] = rmul_engine.snapshot() if rmul_engine else None
+        if rmul_engine:
+            state["currentRobotId"] = (mqtt_publisher._rmul_robot_id() if mqtt_publisher
+                                       else args.current_robot_id)
     state["videos"] = video_streamer.get_available_videos()
     state["videoStatus"] = video_streamer.get_status()
     state["industrialCameraStatus"] = industrial_camera_streamer.get_status()
@@ -227,7 +241,98 @@ socket_app = socketio.ASGIApp(sio, app)
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 video_resource_dir = os.path.join(project_root, "resources", "videos")
-app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
+def _set_ruleset(ruleset):
+    global rmul_engine
+    if ruleset not in RULESETS:
+        raise ValueError("未知赛项")
+    with rmul_lock:
+        if ruleset != args.ruleset:
+            if rmul_engine is None:
+                match_simulation_engine.control(action="stop")
+                industrial_camera_streamer.stop_streaming()
+            rmul_engine = Rmul2027Engine(ruleset) if ruleset != RULESETS[0] else None
+            args.ruleset = ruleset
+            if mqtt_publisher:
+                mqtt_publisher.set_rmul_engine(rmul_engine)
+            if udp_sender:
+                udp_sender.enabled = rmul_engine is None
+            video_streamer.max_payload_size = (1392 if rmul_engine else
+                video_streamer.MAX_PAYLOAD_SIZE - video_streamer.HEADER_SIZE)
+        return {"ruleset": args.ruleset, "rmul": rmul_engine.snapshot() if rmul_engine else None}
+
+
+def _rmul_event(data):
+    with rmul_lock:
+        engine = rmul_engine
+        if engine is None:
+            raise ValueError("请先选择 RMUL 2027 赛项")
+        action = data["action"]
+        if action == "start":
+            engine.start(countdown=True)
+        elif action in ("pause", "resume", "reset"):
+            {"pause": engine.pause, "resume": engine.resume, "reset": engine.reset}[action]()
+        elif action == "zone":
+            engine.set_zone(data["zone"], data["team"], data["active"])
+        elif action == "event":
+            engine.event(int(data["event_id"]), data.get("param", ""))
+        elif action == "custom_block":
+            if not mqtt_publisher or not mqtt_publisher.publish_custom_byte_block(bytes.fromhex(data["hex"])):
+                raise ValueError("发送失败，请检查 MQTT、300 字节限制和 50 Hz 限制")
+        else:
+            robot_id = int(data["robot_id"])
+            if action == "operator":
+                if robot_id not in engine.robots:
+                    raise ValueError("当前赛项无此机器人")
+                args.current_robot_id = robot_id
+                state_manager.current_robot_id = robot_id
+                if mqtt_publisher:
+                    mqtt_publisher.current_robot_id = robot_id
+                    mqtt_publisher.last_keyboard = None
+            elif action == "supply":
+                engine.set_supply(robot_id, data["active"])
+            elif action == "assemble":
+                if not engine.assemble(robot_id):
+                    raise ValueError("当前机器人无法执行重装装配")
+            elif action == "card":
+                engine.card(robot_id, data["card"])
+            elif action == "shot":
+                target = int(data["target_id"]) if data.get("target_id") is not None else None
+                engine.fire(robot_id, target, float(data.get("damage", 0)),
+                            recognized=data.get("recognized", True))
+            elif action == "damage":
+                engine.damage(robot_id, float(data["damage"]))
+            elif action == "penalty":
+                engine.penalty(robot_id, data["kind"], float(data.get("seconds", 10)))
+            else:
+                raise ValueError("未知仿真指令")
+        if mqtt_publisher and mqtt_publisher.connected:
+            with mqtt_publisher._periodic_publish_log_scope():
+                mqtt_publisher._publish_rmul_game()
+                mqtt_publisher._publish_rmul_status()
+                mqtt_publisher._publish_rmul_dynamic()
+        return engine.snapshot()
+
+
+@app.get("/api/ruleset")
+def get_ruleset():
+    with rmul_lock:
+        return {"ruleset": args.ruleset, "rmul": rmul_engine.snapshot() if rmul_engine else None}
+
+
+@app.post("/api/ruleset")
+def set_ruleset(data: dict):
+    try:
+        return _set_ruleset(data["ruleset"])
+    except (KeyError, ValueError, TypeError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post("/api/rmul/event")
+def inject_rmul_event(data: dict):
+    try:
+        return _rmul_event(data)
+    except (KeyError, ValueError, TypeError, OverflowError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/upload")
@@ -275,9 +380,14 @@ async def disconnect(sid):
     print(f"客户端已断开: {sid}")
 
 
+app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
+
+
 @sio.event
 async def simulation_control(sid, data):
     """控制可选的确定性赛事演示引擎。"""
+    if rmul_engine is not None:
+        return {"error": "请使用 RMUL 2027 控制"}
     payload = data if isinstance(data, dict) else {}
     try:
         status = match_simulation_engine.control(
@@ -315,6 +425,8 @@ async def referee_command(sid, data):
     根据指令类型调用相应的组件方法
     """
     cmd = data.get("command")
+    if rmul_engine is not None and cmd not in ("set_video", "video_control"):
+        return {"error": "请使用 RMUL 2027 控制"}
     print(f"收到指令: {cmd}, 数据: {data}")
     state_manager.log("WebConsole", f"Command: {cmd}", type="command")
 
@@ -868,6 +980,8 @@ async def common_command(sid, data):
     cmd_type 4 -> exchange_immediate_respawn
     cmd_type 3 -> confirm respawn (if completed)
     """
+    if rmul_engine is not None:
+        return {"error": "RMUL 2027 兑换通过 MQTT 提交"}
     try:
         cmd_type = int(data.get("cmd_type", -1))
         param = data.get("param", None)
@@ -980,6 +1094,12 @@ async def run_match_simulation():
     while True:
         await sio.sleep(1.0 / MatchSimulationEngine.TICK_HZ)
         try:
+            with rmul_lock:
+                if rmul_engine is not None:
+                    rmul_engine.tick(1.0 / MatchSimulationEngine.TICK_HZ)
+                    if mqtt_publisher and not rmul_engine.playing:
+                        mqtt_publisher.last_keyboard = None
+                    continue
             frame = match_simulation_engine.tick()
             if frame is not None:
                 await sio.emit("simulation_frame", frame)

@@ -14,6 +14,7 @@
 #include "NetworkManager.h"
 #include "../core/CustomDataTypes.h"  // 自定义数据结构定义
 #include "../core/LogFileNaming.h"
+#include "../core/MatchStateView.h"
 #include "../config/ConfigManager.h" // 配置管理器，获取服务器 IP 和端口
 #include "MqttLogger.h"
 #include "robomaster.pb.h" // Protobuf 生成的消息类
@@ -241,13 +242,12 @@ NetworkManager::NetworkManager(GameData *gameData, QObject *parent)
 #ifdef RM_HAS_MQTT
   m_keyboardFlushTimer.setSingleShot(true);
   m_keyboardFlushTimer.setTimerType(Qt::PreciseTimer);
-  m_keyboardFlushTimer.setInterval(14);
   connect(&m_keyboardFlushTimer, &QTimer::timeout, this, [this] {
     syncCompetitionContext();
     if (const auto frame = m_competition.flushKeyboard(monotonicMicroseconds()))
       publishCompetitionKeyboard(*frame);
     else if (m_competition.hasPendingKeyboard())
-      m_keyboardFlushTimer.start();
+      scheduleCompetitionKeyboardFlush();
   });
   if (m_gameData)
     connect(m_gameData, &GameData::myRobotUpdated, this, &NetworkManager::syncCompetitionContext);
@@ -645,10 +645,16 @@ void NetworkManager::sendCommonCommand(int cmdType, int param) {
 #ifdef RM_HAS_MQTT
   if (m_rulesetId != RulesetId::Rmuc2026) {
     syncCompetitionContext();
-    if (cmdType > 0 && param >= 0 &&
-        m_competition.allowCommonCommand(cmdType, monotonicMicroseconds()))
+    if (cmdType <= 0 || param < 0)
+      return;
+    const bool ammoExchange = cmdType == 1 || cmdType == 2;
+    if (ammoExchange && (!m_gameData || !m_gameData->matchStateView()->takeExchangeForPublish(
+            cmdType == 1 ? AmmoCaliber::Mm17 : AmmoCaliber::Mm42, param)))
+      return;
+    if (m_competition.allowCommonCommand(cmdType, monotonicMicroseconds()))
       publishCompetition(QStringLiteral("CommonCommand"),
-                         ProtocolAdapter2027::encodeCommonCommand(cmdType, param));
+                         ProtocolAdapter2027::encodeCommonCommand(cmdType, param),
+                         ammoExchange ? 0 : 1);
     return;
   }
   if (shouldThrottleCommand(m_lastCommonCommandSentMs, 100)) {
@@ -734,7 +740,7 @@ bool NetworkManager::sendKeyboardMouseControl(
       return publishCompetitionKeyboard(*frame);
     }
     if (m_competition.hasPendingKeyboard() && !m_keyboardFlushTimer.isActive())
-      m_keyboardFlushTimer.start();
+      scheduleCompetitionKeyboardFlush();
     return false;
   }
   constexpr qint64 kKeyboardMouseMinIntervalMs = 13; // 最高约 75 Hz。
@@ -1369,11 +1375,16 @@ void NetworkManager::syncCompetitionContext() {
   }
 }
 
-bool NetworkManager::publishCompetition(const QString &topic, const std::string &bytes) {
+void NetworkManager::scheduleCompetitionKeyboardFlush() {
+  const auto delayUs = m_competition.keyboardDelayUs(monotonicMicroseconds());
+  m_keyboardFlushTimer.start(static_cast<int>((delayUs + 999) / 1000));
+}
+
+bool NetworkManager::publishCompetition(const QString &topic, const std::string &bytes, int qos) {
   if (!isMqttConnected())
     return false;
   const QByteArray payload(bytes.data(), static_cast<qsizetype>(bytes.size()));
-  const bool ok = m_mqttManager->publish(topic, payload, 1, 0);
+  const bool ok = m_mqttManager->publish(topic, payload, qos, 0);
   if (ok)
     emit dataSent(payload);
   return ok;
@@ -1398,7 +1409,7 @@ bool NetworkManager::publishCompetitionKeyboard(const KeyboardMouseInput &input)
   m_lastKeyboardMouseRightButtonDown = input.right;
   m_lastKeyboardMouseMidButtonDown = input.middle;
   m_lastKeyboardMouseKeyboardValue = message.keyboard_value();
-  const bool ok = publishCompetition(QStringLiteral("KeyboardMouseControl"), message.SerializeAsString());
+  const bool ok = publishCompetition(QStringLiteral("KeyboardMouseControl"), message.SerializeAsString(), 0);
   m_lastKeyboardMouseControlPublishOk = ok;
   if (ok) {
     ++m_totalKeyboardMouseControlSent;

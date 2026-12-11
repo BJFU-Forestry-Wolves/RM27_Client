@@ -20,13 +20,16 @@ MQTT数据发布器
 """
 
 import json
+import math
 import struct
 import threading
 import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Optional
 
-from google.protobuf.message import Message
+from google.protobuf.message import DecodeError, Message
+
+from .rmul_2027_engine import team_of
 
 # MQTT 客户端
 try:
@@ -50,9 +53,17 @@ try:
     if sim_dir not in sys.path:
         sys.path.insert(0, sim_dir)
     import robomaster_pb2 as pb
+    import robomaster_2027_pb2 as pb27
 except ImportError as e:
     print(f"无法导入 Protobuf 消息: {e}")
     pb = None
+    pb27 = None
+
+
+RMUL_UPLINKS = {name: getattr(pb27, name) for name in (
+    'MapClickCmd', 'KeyboardMouseControl', 'CustomControl', 'CommonCommand',
+    'RobotPerformanceSelectionCommand', 'SentryCtrlCommand',
+)} if pb27 is not None else {}
 
 
 class MQTTPublisher:
@@ -100,6 +111,8 @@ class MQTTPublisher:
         broker_port=1883,
         client_id="rm_simulator",
         current_robot_id=1,
+        rmul_engine=None,
+        rmul_lock=None,
     ):
         """
         初始化 MQTT 发布器
@@ -124,6 +137,8 @@ class MQTTPublisher:
         self._last_respawn_snapshot = None
         self._publish_log_context = threading.local()
 
+        self.rmul_lock = rmul_lock or threading.RLock()
+        self.set_rmul_engine(rmul_engine)
         self._init_client()
 
     def _init_client(self):
@@ -160,6 +175,7 @@ class MQTTPublisher:
                 "AirSupportCommand",
             ):
                 client.subscribe(topic)
+            self._subscribe_rmul_uplinks(client)
         else:
             print(f"MQTTPublisher: 连接失败, rc={rc}")
 
@@ -170,6 +186,16 @@ class MQTTPublisher:
 
     def _on_message(self, client, userdata, msg):
         """消息接收回调 - 处理客户端发来的控制指令"""
+        with self.rmul_lock:
+            if self.rmul_engine is not None:
+                try:
+                    self._handle_2027(msg)
+                except (DecodeError, ValueError) as error:
+                    print(f"MQTTPublisher: invalid RMUL command {msg.topic}: {error}")
+                return
+            self._on_legacy_message(client, userdata, msg)
+
+    def _on_legacy_message(self, client, userdata, msg):
         print(f"MQTTPublisher: 收到消息 [{msg.topic}]: {len(msg.payload)} bytes")
         topic = msg.topic
         payload = msg.payload
@@ -574,6 +600,176 @@ class MQTTPublisher:
                 f"MQTTPublisher: Error handling CommonCommand cmd_type={cmd_type} param={param} - {e}"
             )
 
+    def _subscribe_rmul_uplinks(self, client):
+        if self.rmul_engine is not None:
+            for topic in RMUL_UPLINKS:
+                client.subscribe(topic, qos=1)
+        else:
+            client.unsubscribe("MapClickCmd")
+            for topic in RMUL_UPLINKS.keys() - {"MapClickCmd"}:
+                client.subscribe(topic)
+
+    def set_rmul_engine(self, engine):
+        with self.rmul_lock:
+            self.rmul_engine = engine
+            self._last_map_click = None
+            self._last_custom_block = None
+            self.last_keyboard = None
+            self.last_custom_control = None
+            if self.client and self.connected:
+                self._subscribe_rmul_uplinks(self.client)
+
+    def _rmul_robot_id(self):
+        robot_id = int(self.current_robot_id or 3)
+        if robot_id in self.rmul_engine.robots:
+            return robot_id
+        return 103 if robot_id >= 100 else 3
+
+    def _publish_2027(self, message, qos=1):
+        self._publish(message.DESCRIPTOR.name, message.SerializeToString(), qos=qos)
+
+    def _handle_2027(self, msg):
+        cls = RMUL_UPLINKS.get(msg.topic)
+        if cls is None or getattr(msg, "retain", False):
+            return
+        command = cls.FromString(msg.payload)
+        engine = self.rmul_engine
+        robot_id = self._rmul_robot_id()
+        robot = engine.robots[robot_id]
+        if msg.topic == "SentryCtrlCommand":
+            if command.HasField("command_id"):
+                self._publish_2027(pb27.SentryCtrlResult(command_id=command.command_id, result_code=1))
+            return
+        if msg.topic == "RobotPerformanceSelectionCommand":
+            if not command.HasField("sentry_control") and engine.select_performance(
+                    robot_id, command.shooter if command.HasField("shooter") else None,
+                    command.chassis if command.HasField("chassis") else None):
+                self._publish_2027(pb27.RobotPerformanceSelectionSync(
+                    shooter=robot.shooter, chassis=robot.chassis))
+            return
+        if msg.topic == "KeyboardMouseControl" and not any((
+                command.mouse_x, command.mouse_y, command.mouse_z, command.keyboard_value,
+                command.left_button_down, command.right_button_down, command.mid_button_down)):
+            self.last_keyboard = None
+            return
+        if not engine.playing or robot_id % 100 == 7 or robot.hp <= 0 or robot.red_card:
+            return
+        if msg.topic == "CommonCommand":
+            if (not getattr(msg, "dup", False) and command.HasField("cmd_type")
+                    and command.HasField("param") and engine.exchange(robot_id, command.cmd_type, command.param)):
+                self._publish_2027(pb27.GlobalLogisticsStatus(
+                    remaining_economy=engine.balance[team_of(robot_id)],
+                    total_economy_obtained=engine.total_gold[team_of(robot_id)]))
+                self._publish_rmul_dynamic()
+        elif msg.topic == "MapClickCmd" and not engine.duel:
+            width, height = 12, 8
+            if (command.mode in (1, 2) and command.type in (1, 2, 3, 4) and
+                    command.is_send_all in (0, 1, 2) and len(command.robot_id) == 7 and
+                    (command.mode != 1 or (command.HasField("map_x") and command.HasField("map_y")
+                                           and 0 <= command.map_x <= width and 0 <= command.map_y <= height))):
+                self._last_map_click = pb27.MapClickInfo.FromString(msg.payload)
+                self._publish_2027(self._last_map_click)
+        elif msg.topic == "KeyboardMouseControl":
+            self.last_keyboard = command
+        elif msg.topic == "CustomControl" and command.HasField("data") and len(command.data) <= 60:
+            self.last_custom_control = command.data
+
+    def _publish_rmul_game(self):
+        engine = self.rmul_engine
+        result = {None: 255, "draw": 0, "red": 1, "blue": 2}[engine.result]
+        reason = {None: 255, "draw": 5, "control": 2, "destroyed": 4, "remaining_hp": 4,
+                  "first_hit": 4, "shot_count": 4, "first_shot": 4}[engine.reason]
+        self._publish_2027(pb27.GameStatus(
+            current_round=engine.round, total_rounds=1, red_score=int(result == 1), blue_score=int(result == 2),
+            current_stage=engine.stage, stage_countdown_sec=math.ceil(
+                engine.remaining if engine.stage >= 4 else engine.stage_remaining),
+            stage_elapsed_sec=int(engine.now), is_paused=engine.paused,
+            game_result=result, end_reason=reason))
+
+    def _publish_rmul_dynamic(self):
+        engine = self.rmul_engine
+        robot = engine.robots[self._rmul_robot_id()]
+        self._publish_2027(pb27.RobotDynamicStatus(
+            current_health=math.ceil(robot.hp), current_heat=robot.heat,
+            current_buffer_energy=60, total_projectiles_fired=robot.shots, remaining_ammo=robot.ammo,
+            can_remote_heal=False, can_remote_ammo=False))
+
+    def _publish_rmul_status(self):
+        engine = self.rmul_engine
+        robot_id = self._rmul_robot_id()
+        robot = engine.robots[robot_id]
+        base = 100 if robot_id >= 100 else 0
+        ally, enemy = ("blue", "red") if base else ("red", "blue")
+        ally_ids = [base + slot for slot in (1, 3, 4, 7)]
+        enemy_ids = [100 - base + slot for slot in (1, 3, 4, 7)]
+        global_status = pb27.GlobalUnitStatus(
+            outpost_R_health=0, outpost_R_status=0, outpost_B_health=0, outpost_B_status=0,
+            robot_health=[math.ceil(engine.robots[i].hp) if i in engine.robots else 0
+                          for i in ally_ids + enemy_ids],
+            robot_bullets=[engine.robots[i].ammo if i in engine.robots else 0 for i in ally_ids],
+            total_damage_ally=int(sum(engine.robots[i].damage for i in ally_ids if i in engine.robots)),
+            total_damage_enemy=int(sum(engine.robots[i].damage for i in enemy_ids if i in engine.robots)))
+        if not engine.duel:
+            global_status.total_CP_ally = engine.control[ally]
+            global_status.total_CP_enemy = engine.control[enemy]
+        self._publish_2027(global_status)
+        static = pb27.RobotStaticStatus(
+            robot_id=robot_id, robot_type=robot_id % 100, connection_state=int(robot.online),
+            field_state=0, alive_state=1 if robot.hp > 0 else 2, max_health=robot.max_hp,
+            max_heat=robot.max_heat, heat_cooldown_rate=robot.cooling, max_power=robot.power,
+            max_buffer_energy=60)
+        if not engine.duel and robot_id % 100 == 3:
+            static.performance_system_shooter = robot.shooter
+            static.performance_system_chassis = robot.chassis
+        self._publish_2027(static)
+        modules = pb27.RobotModuleStatus(main_controller=int(robot.online), video_transmission=1)
+        if robot_id % 100 == 1:
+            modules.modular_42mm = int(robot.assembled)
+        self._publish_2027(modules)
+        self._publish_2027(pb27.RobotInjuryStat(
+            total_damage=int(robot.small_injury + robot.large_injury + robot.other_injury),
+            small_projectile_damage=int(robot.small_injury), large_projectile_damage=int(robot.large_injury),
+            killer_id=robot.killer))
+        if robot.red_card:
+            self._publish_2027(pb27.PenaltyInfo(penalty_type=3, total_penalty_num=robot.yellow_cards))
+        if engine.now < robot.yellow_until:
+            self._publish_2027(pb27.PenaltyInfo(penalty_type=1, total_penalty_num=robot.yellow_cards,
+                                               penalty_effect_sec=math.ceil(robot.yellow_until - engine.now)))
+        heat_penalty = pb27.PenaltyInfo(penalty_type=5)
+        if not robot.heat_locked:
+            heat_penalty.penalty_effect_sec = 0
+        elif robot.cooling and not robot.heat_permanent:
+            heat_penalty.penalty_effect_sec = math.ceil(robot.heat / robot.cooling)
+        self._publish_2027(heat_penalty)
+        if not engine.duel:
+            self._publish_2027(pb27.GlobalLogisticsStatus(
+                remaining_economy=engine.balance[ally], total_economy_obtained=engine.total_gold[ally]))
+            self._publish_2027(pb27.RobotRespawnStatus(
+                is_pending_respawn=robot.hp <= 0, total_respawn_progress=robot.deaths * 5,
+                current_respawn_progress=int(robot.respawn), can_free_respawn=False,
+                can_pay_for_respawn=False))
+            if robot_id % 100 == 3:
+                self._publish_2027(pb27.RobotPerformanceSelectionSync(
+                    shooter=robot.shooter, chassis=robot.chassis))
+            sentry = engine.robots[base + 7]
+            self._publish_2027(pb27.SentryStatusSync(
+                posture_id=1, is_weakened=sentry.weakened, is_powered=False))
+            self._publish_2027(pb27.Buff(robot_id=robot_id, buff_type=6,
+                                        buff_level=int(robot.supply), buff_max_time=2,
+                                        buff_left_time=2 if robot.supply else 0))
+            if robot.defense(engine.now):
+                self._publish_2027(pb27.Buff(robot_id=robot_id, buff_type=2, buff_level=25,
+                                            buff_max_time=2, buff_left_time=2))
+            if robot.cooling_multiplier(engine.now) > 1:
+                self._publish_2027(pb27.Buff(
+                    robot_id=robot_id, buff_type=3, buff_level=math.floor(robot.cooling / 2 + 0.5),
+                    buff_max_time=60, buff_left_time=math.ceil(robot.tunnel_at + 60 - engine.now)))
+        if self._last_map_click is not None:
+            self._publish_2027(self._last_map_click)
+        for event_id, param in engine.events:
+            self.publish_event(event_id, param)
+        engine.events.clear()
+
     def connect(self) -> bool:
         """连接到 MQTT Broker"""
         if self.client is None:
@@ -603,6 +799,7 @@ class MQTTPublisher:
         # 启动多个发送线程，不同频率
         threading.Thread(target=self._publish_loop_5hz, daemon=True).start()
         threading.Thread(target=self._publish_loop_1hz, daemon=True).start()
+        threading.Thread(target=self._publish_loop_10hz, daemon=True).start()
         print(
             "MQTTPublisher: 发布循环已启动 "
             f"(current_robot_id={self.current_robot_id})"
@@ -623,10 +820,12 @@ class MQTTPublisher:
         """5Hz 发布循环 - GameStatus"""
         while self.running:
             try:
-                if self.connected:
-                    state = self.state_manager.get_state()
-                    with self._periodic_publish_log_scope():
-                        self._publish_game_status(state)
+                with self.rmul_lock, self._periodic_publish_log_scope():
+                    if self.connected:
+                        if self.rmul_engine is not None:
+                            self._publish_rmul_game()
+                        else:
+                            self._publish_game_status(self.state_manager.get_state())
             except Exception as e:
                 print(f"MQTTPublisher: 5Hz 发布错误 - {e}")
             time.sleep(0.2)
@@ -635,47 +834,60 @@ class MQTTPublisher:
         """1Hz 发布循环 - 低频全局状态"""
         while self.running:
             try:
-                if self.connected:
-                    state = self.state_manager.get_state()
-                    with self._periodic_publish_log_scope():
-                        self._publish_robot_static_status(state)
-                        self._publish_global_unit_status(state)
-                        self._publish_global_logistics_status(
-                            state.get("globalLogisticsStatus", state["gameStatus"])
-                        )
-                        self._publish_global_special_mechanism(state)
-                        self.publish_rune_status_sync(
-                            state, team=self._current_team_name()
-                        )
-                        buff_status = state.get("lastBuffStatus", {})
-                        if int(buff_status.get("buff_left_time", 0)) > 0:
-                            self.publish_buff(
-                                buff_status.get("robot_id", 0),
-                                buff_status.get("buff_type", 0),
-                                buff_status.get("buff_level", 1),
-                                buff_status.get("buff_max_time", 0),
-                                buff_status.get("buff_left_time", 0),
-                            )
-                        self._publish_air_support_status_sync(
-                            state, team=self._current_team_name()
-                        )
-
-                    try:
-                        self._publish_current_robot_respawn_status(state)
-                    except Exception as e:
-                        print(f"MQTTPublisher: respawn publish loop error - {e}")
-
-                    try:
-                        self._publish_pending_events()
-                    except Exception as e:
-                        print(f"MQTTPublisher: pending event publish loop error - {e}")
+                with self.rmul_lock:
+                    if self.connected:
+                        if self.rmul_engine is not None:
+                            with self._periodic_publish_log_scope():
+                                self._publish_rmul_status()
+                        else:
+                            self._publish_legacy_status()
             except Exception as e:
                 print(f"MQTTPublisher: 1Hz 发布错误 - {e}")
             time.sleep(1.0)
 
+    def _publish_legacy_status(self):
+        state = self.state_manager.get_state()
+        with self._periodic_publish_log_scope():
+            self._publish_robot_static_status(state)
+            self._publish_global_unit_status(state)
+            self._publish_global_logistics_status(
+                state.get("globalLogisticsStatus", state["gameStatus"])
+            )
+            self._publish_global_special_mechanism(state)
+            self.publish_rune_status_sync(
+                state, team=self._current_team_name()
+            )
+            buff_status = state.get("lastBuffStatus", {})
+            if int(buff_status.get("buff_left_time", 0)) > 0:
+                self.publish_buff(
+                    buff_status.get("robot_id", 0),
+                    buff_status.get("buff_type", 0),
+                    buff_status.get("buff_level", 1),
+                    buff_status.get("buff_max_time", 0),
+                    buff_status.get("buff_left_time", 0),
+                )
+            self._publish_air_support_status_sync(
+                state, team=self._current_team_name()
+            )
+
+        try:
+            self._publish_current_robot_respawn_status(state)
+        except Exception as e:
+            print(f"MQTTPublisher: respawn publish loop error - {e}")
+
+        try:
+            self._publish_pending_events()
+        except Exception as e:
+            print(f"MQTTPublisher: pending event publish loop error - {e}")
+
     def _publish_loop_10hz(self):
-        """10Hz 发布循环 - 机器人状态已改为触发式发送"""
         while self.running:
+            try:
+                with self.rmul_lock, self._periodic_publish_log_scope():
+                    if self.connected and self.rmul_engine is not None:
+                        self._publish_rmul_dynamic()
+            except Exception as error:
+                print(f"MQTTPublisher: 10Hz publish failed: {error}")
             time.sleep(0.1)
 
     # =========================================================================
@@ -1308,11 +1520,11 @@ class MQTTPublisher:
         return self._publish_robot_module_status(source)
 
     def publish_event(self, event_id: int, param: str = ""):
-        """
-        发布事件通知
-
-        Topic: Event
-        """
+        """发布当前赛项的 Event 通知。"""
+        if self.rmul_engine is not None:
+            if 1 <= event_id <= 16:
+                self._publish_2027(pb27.Event(event_id=event_id, param=str(param)))
+            return
         if pb is None:
             return
 
@@ -1361,6 +1573,18 @@ class MQTTPublisher:
         客户端 NetworkManager 解析 CustomByteBlock.data 后转发给 VideoReceiver::feedH264Frame。
         分片格式: [H264 字节] + [末尾 1 字节 packetId]，qos=0 模拟图传不可靠传输、避免过期分片重传。
         """
+        with self.rmul_lock:
+            if self.rmul_engine is not None:
+                now = time.monotonic_ns()
+                if len(data) > 300 or not self.connected or (
+                        self._last_custom_block is not None and now - self._last_custom_block < 20_000_000):
+                    return False
+                self._last_custom_block = now
+                self._publish_2027(pb27.CustomByteBlock(data=data), qos=0)
+                return True
+            return self._publish_legacy_custom_byte_block(data)
+
+    def _publish_legacy_custom_byte_block(self, data):
         if pb is None:
             return False
 

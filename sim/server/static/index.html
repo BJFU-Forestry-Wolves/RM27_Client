@@ -9,7 +9,7 @@
     <script src="/vendor/socket.io.min.js" defer></script>
     <script src="/vendor/vue.min.js" defer></script>
     <script src="/map_geometry.js?v=20260809_01" defer></script>
-    <script src="/app.js?v=20260809_01" defer></script>
+    <script src="/app.js?v=20271211_01" defer></script>
 </head>
 
 <body>
@@ -29,18 +29,69 @@
                 <span class="hud-chip connection" :class="{ active: connected }">
                     <i aria-hidden="true"></i> {{ connected ? '链路在线' : '链路离线' }}
                 </span>
-                <span class="hud-chip"><small>STAGE</small>{{ getStageName(gameStatus.current_stage) }}</span>
-                <span class="hud-chip"><small>T−</small>{{ gameStatus.stage_countdown_sec }}s</span>
+                <span class="hud-chip"><small>STAGE</small>{{ getStageName(rmul ? rmul.stage : gameStatus.current_stage) }}</span>
+                <span class="hud-chip"><small>T−</small>{{ rmul ? Math.ceil(rmul.remaining) : gameStatus.stage_countdown_sec }}s</span>
+                <label>赛项
+                    <select :value="ruleset" @change="changeRuleset($event.target.value)" :disabled="!connected">
+                        <option value="rmuc_2026">RMUC 2026</option>
+                        <option value="rmul_2027_3v3">RMUL 2027 3V3</option>
+                        <option value="rmul_2027_1v1">RMUL 2027 1V1</option>
+                    </select>
+                </label>
                 <div class="robot-selector">
                     <label>OPERATOR</label>
-                    <select v-model="currentRobotId" @change="onCurrentRobotChanged" :disabled="simulationIsActive">
-                        <option v-for="id in robotIds" :key="id" :value="id">{{ getRobotLabel(id) }}</option>
+                    <select v-model.number="currentRobotId" @change="onCurrentRobotChanged" :disabled="ruleset === 'rmuc_2026' && simulationIsActive">
+                        <option v-for="id in (rmul ? Object.keys(rmul.robots).map(Number) : robotIds)" :key="id" :value="id">{{ getRobotLabel(id) }}</option>
                     </select>
                 </div>
             </div>
         </header>
 
         <main>
+            <section v-if="ruleset !== 'rmuc_2026' && rmul" class="panel controls">
+                <h2>{{ ruleset === 'rmul_2027_3v3' ? 'RMUL 2027 3V3' : 'RMUL 2027 1V1' }}</h2>
+                <div class="simulation-actions">
+                    <button @click="sendRmul('start')" :disabled="rmul.stage !== 1">开始倒计时</button>
+                    <button @click="sendRmul('pause')" :disabled="rmul.paused">暂停</button>
+                    <button @click="sendRmul('resume')" :disabled="!rmul.paused">继续</button>
+                    <button @click="sendRmul('reset')">重置</button>
+                </div>
+                <p v-if="rmul.result">结果 {{ rmul.result }} · {{ rmul.reason }}</p>
+                <div v-if="ruleset === 'rmul_2027_3v3'">
+                    <p>控制度 · 红 {{ rmul.control.red }} / 蓝 {{ rmul.control.blue }} · 金币 {{ rmul.balance.red }} / {{ rmul.balance.blue }}</p>
+                    <div v-for="(zone, name) in rmul.zones" :key="name" class="simulation-actions">
+                        <strong>{{ {RedHighland: '红高地', Center: '中央', BlueHighland: '蓝高地'}[name] }}</strong>
+                        <span>归属 {{ zone.owner || '中立' }} · 红 {{ zone.progress.red }}/5 · 蓝 {{ zone.progress.blue }}/5</span>
+                        <button v-for="team in ['red', 'blue']" :key="team"
+                                @click="sendRmul('zone', {zone: name, team, active: !zone.active[team]})">
+                            {{ team === 'red' ? '红方' : '蓝方' }}{{ zone.active[team] ? '退出' : '激活' }}
+                        </button>
+                    </div>
+                </div>
+                <div class="simulation-actions">
+                    <label>事件机器人
+                        <select v-model.number="rmulRobotId">
+                            <option :value="0">当前操作手</option>
+                            <option v-for="(robot, id) in rmul.robots" :key="id" :value="Number(id)">{{ id }}</option>
+                        </select>
+                    </label>
+                    <template v-if="ruleset === 'rmul_2027_3v3' && rmulRobot">
+                        <button @click="sendRmul('supply', {active: !rmulRobot.supply})">{{ rmulRobot.supply ? '离开补给区' : '激活补给区' }}</button>
+                        <button @click="sendRmul('assemble')" v-if="effectiveRmulRobotId % 100 === 1" :disabled="rmulRobot.assembled">装配 42mm</button>
+                        <button @click="sendRmul('shot')" v-if="effectiveRmulRobotId % 100 === 1" :disabled="!rmulRobot.assembled || rmulRobot.upgraded">有效首发</button>
+                    </template>
+                    <template v-if="ruleset === 'rmul_2027_1v1'">
+                        <label>弹丸伤害 <input type="number" min="0" v-model.number="rmulDamage"></label>
+                        <button @click="sendRmul('shot', {target_id: effectiveRmulRobotId === 3 ? 103 : 3, damage: rmulDamage})">射击并结算回血</button>
+                    </template>
+                    <button v-for="penalty in [{id: 'yellow', label: '黄牌'}, {id: 'red', label: '红牌'}, {id: 'heat', label: '热量超限'}]"
+                            :key="penalty.id" @click="sendRmul('penalty', {kind: penalty.id})">{{ penalty.label }}</button>
+                </div>
+                <p v-if="rmulRobot">#{{ effectiveRmulRobotId }} · {{ Math.round(rmulRobot.hp) }}/{{ rmulRobot.max_hp }} HP · {{ rmulRobot.ammo }} 发 · 热量 {{ Math.round(rmulRobot.heat) }}</p>
+                <p v-if="rmulError" role="alert">{{ rmulError }}</p>
+            </section>
+            <p v-if="!rmul && rmulError" role="alert">{{ rmulError }}</p>
+            <template v-if="ruleset === 'rmuc_2026'">
             <section id="simulationStage" class="panel simulation-stage" :class="{ 'is-fullscreen': isMapFullscreen }">
                 <div class="simulation-toolbar">
                     <div class="simulation-toolbar-heading">
@@ -1073,6 +1124,7 @@
             </section>
 
              <!-- 图传控制 -->
+            </template>
             <section class="panel video-control">
                 <h3>图传控制</h3>
 
@@ -1120,6 +1172,7 @@
 
 
             <!-- 工业相机控制 -->
+            <template v-if="ruleset === 'rmuc_2026'">
             <section class="panel video-control">
                 <h3>工业相机预览 (H.264 over MQTT)</h3>
 
@@ -1230,6 +1283,7 @@
             </section>
                 </div>
             </details>
+            </template>
         </main>
     </div>
 </body>

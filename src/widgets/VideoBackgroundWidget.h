@@ -105,6 +105,8 @@ public:
                : 0.0;
   }
 
+  void setRestrictionText(const QString &text);
+
 signals:
   /**
    * @brief 视频帧更新信号
@@ -133,6 +135,7 @@ private:
 
   QTimer *m_updateTimer;
   QImage m_noiseImage;
+  QString m_restrictionText;
   QImage m_currentFrame; // 当前视频帧
   QImage m_scaledFrame;  // 当前用于绘制的缩放后帧
   mutable QMutex m_imageMutex;

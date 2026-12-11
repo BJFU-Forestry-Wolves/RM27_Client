@@ -36,6 +36,7 @@ public:
 
     std::optional<KeyboardMouseInput> submitKeyboard(KeyboardMouseInput input, Microseconds nowUs);
     std::optional<KeyboardMouseInput> flushKeyboard(Microseconds nowUs);
+    Microseconds keyboardDelayUs(Microseconds nowUs) const;
     bool hasPendingKeyboard() const { return m_pending.has_value(); }
     bool allowCustomControl(std::string_view data, Microseconds nowUs);
     bool allowMapClick(const MapClick &command,

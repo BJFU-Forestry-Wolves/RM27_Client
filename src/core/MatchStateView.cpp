@@ -1,6 +1,7 @@
 #include "MatchStateView.h"
 
 #include <algorithm>
+#include <limits>
 #include <type_traits>
 
 namespace RM {
@@ -143,18 +144,31 @@ QVariantMap MatchStateView::duel() const {
     return result;
 }
 
+QVariantMap MatchStateView::infantryPerformance() const {
+    if (!isRmul3v3() || m_role != LogicalRole::Infantry)
+        return {};
+    auto result = m_infantry;
+    result.insert("editable", m_refereeConnected && m_stage == 1u && !m_paused);
+    return result;
+}
+
 QVariantMap MatchStateView::presentationRestriction() const {
     if (!isRmul2027())
         return {};
+    const auto secondsLeft = [this](std::optional<SampleTime> until) -> QVariant {
+        return until ? QVariant(static_cast<int>(std::chrono::ceil<std::chrono::seconds>(
+            *until - m_now).count())) : QVariant{};
+    };
     switch (PresentationRestrictionPolicy::action(m_restriction)) {
     case PresentationAction::RecoverOrdinaryStream:
         return {{"action", "recoverOrdinaryStream"}, {"reason", tr("普通图传断流")}};
     case PresentationAction::LockForDeath:
-        return {{"action", "lockForDeath"}, {"reason", tr("战亡锁定")}};
+        return {{"action", "lockForDeath"}, {"reason", tr("战亡锁定")},
+                {"remainingSec", m_respawnStatus.value("remainingSec")}};
     case PresentationAction::BlockForHeat:
-        return {{"action", "blockForHeat"}, {"reason", tr("热量超限")}};
+        return {{"action", "blockForHeat"}, {"reason", tr("热量超限")}, {"remainingSec", secondsLeft(m_heatUntil)}};
     case PresentationAction::ObscureYellowCard:
-        return {{"action", "obscureYellowCard"}, {"reason", tr("黄牌遮挡")}};
+        return {{"action", "obscureYellowCard"}, {"reason", tr("黄牌遮挡")}, {"remainingSec", secondsLeft(m_yellowUntil)}};
     case PresentationAction::BlockRedCard:
         return {{"action", "blockRedCard"}, {"reason", tr("红牌遮挡")}};
     case PresentationAction::ShowLive:
@@ -166,11 +180,79 @@ QVariantMap MatchStateView::presentationRestriction() const {
 QVariantMap MatchStateView::transactionStatus() const {
     const char *names[] = {"idle", "awaitingAuthority", "unresolved", "confirmed", "rejected"};
     return {{"state", QString::fromLatin1(names[static_cast<int>(m_transaction.status())])},
-            {"balance", m_balance}, {"supplyZoneActive", QVariant{}}};
+            {"balance", m_balance}, {"supplyZoneActive", bool(m_supplyUntil) && m_dead != true},
+            {"connected", m_refereeConnected}, {"inMatch", m_stage == 4u && !m_paused},
+            {"caliber", m_role == LogicalRole::Heavy ? 42 : m_role == LogicalRole::Infantry ? 17 : 0},
+            {"ammoKnown", m_ammo.isValid()}};
+}
+
+bool MatchStateView::presentationBlocked() const {
+    const auto action = PresentationRestrictionPolicy::action(m_restriction);
+    return isRmul2027() && action != PresentationAction::ShowLive &&
+           action != PresentationAction::RecoverOrdinaryStream;
+}
+
+bool MatchStateView::submitExchange(LogicalRole role, AmmoCaliber caliber, int rounds, SampleTime now) {
+    expire(now);
+    const auto id = m_exchangeId + 1;
+    bool balanceKnown = false, ammoKnown = false;
+    const int balance = m_balance.toInt(&balanceKnown);
+    const int ammo = m_ammo.toInt(&ammoKnown);
+    if (!balanceKnown || !ammoKnown || ammo < 0 || rounds <= 0 ||
+        rounds > std::numeric_limits<int>::max() - ammo)
+        return false;
+    const auto cost = m_transaction.submit({id, caliber, rounds},
+        {m_ruleset, role, m_refereeConnected, m_stage == 4u && !m_paused,
+         bool(m_supplyUntil) && m_dead != true, balance});
+    if (!cost)
+        return false;
+    m_exchangeId = id;
+    m_exchangeRobotId = m_selfId;
+    m_exchangeToPublish = AmmoExchangeRequest{id, caliber, rounds};
+    m_exchangeBalance = balance - *cost;
+    m_exchangeAmmo = ammo + rounds;
+    m_exchangeDeadline = now + std::chrono::seconds(3);
+    expire(now);
+    emit changed();
+    return true;
+}
+
+bool MatchStateView::takeExchangeForPublish(AmmoCaliber caliber, int rounds) {
+    if (!m_refereeConnected || m_stage != 4u || m_paused || !m_supplyUntil || m_dead == true ||
+        m_transaction.status() != TransactionStatus::AwaitingAuthority ||
+        !m_exchangeToPublish || m_exchangeToPublish->caliber != caliber ||
+        m_exchangeToPublish->rounds != rounds)
+        return false;
+    m_exchangeToPublish.reset();
+    return true;
+}
+
+void MatchStateView::confirmExchange() {
+    if (m_refereeConnected && !m_exchangeToPublish && m_exchangeRobotId == m_selfId &&
+        m_balance.isValid() && m_ammo.isValid() &&
+        m_balance.toLongLong() == m_exchangeBalance && m_ammo.toLongLong() >= m_exchangeAmmo &&
+        m_transaction.resolveAuthoritatively(m_exchangeId, true))
+        m_exchangeDeadline.reset();
+}
+
+void MatchStateView::setRefereeConnected(bool connected) {
+    m_refereeConnected = connected;
+    if (!connected) {
+        m_stage.reset();
+        m_remaining.clear();
+        m_supplyUntil.reset();
+        m_balance.clear();
+        m_ammo.clear();
+        m_transaction.disconnected();
+        m_exchangeToPublish.reset();
+        m_exchangeDeadline.reset();
+    }
+    emit changed();
 }
 
 void MatchStateView::applyRuleset(RulesetId id) {
     m_ruleset = id;
+    m_role = LogicalRole::Unknown;
     m_mapper.applyRuleset(rulesetProfile(id));
     clearMatch();
     emit changed();
@@ -180,6 +262,11 @@ void MatchStateView::clearMatch() {
     m_round.reset();
     m_stage.reset();
     m_selfId.reset();
+    m_paused = false;
+    m_ammo.clear();
+    m_supplyUntil.reset();
+    m_exchangeDeadline.reset();
+    m_exchangeToPublish.reset();
     m_dead.reset();
     m_redControl.reset();
     m_blueControl.reset();
@@ -253,7 +340,12 @@ void MatchStateView::expire(SampleTime now) {
         m_defense.clear();
     if (clearExpired(m_coolingUntil))
         m_cooling.clear();
-    const bool hasExpiry = m_yellowUntil || m_heatUntil || m_defenseUntil ||
+    clearExpired(m_supplyUntil);
+    if (clearExpired(m_exchangeDeadline)) {
+        m_exchangeToPublish.reset();
+        m_transaction.timeout(m_exchangeId);
+    }
+    const bool hasExpiry = m_supplyUntil || m_exchangeDeadline || m_yellowUntil || m_heatUntil || m_defenseUntil ||
                            m_coolingUntil || invincibilityRemainingSec().toInt() > 0;
     if (hasExpiry && !m_expiryTimer.isActive())
         m_expiryTimer.start();
@@ -267,11 +359,14 @@ void MatchStateView::consumeDownlink(const ProtocolAdapter2027::Downlink &msg,
     if (!isRmul2027())
         return;
     expire(now);
+    m_role = role;
     const auto alive = [this, now](bool dead) {
         if (isRmul3v3() && m_dead == true && !dead) {
             m_respawn.confirmRespawn(now);
             m_respawnObserved = true;
         }
+        if (dead)
+            m_supplyUntil.reset();
         m_dead = dead;
         m_restriction.deathLocked = dead;
     };
@@ -281,6 +376,8 @@ void MatchStateView::consumeDownlink(const ProtocolAdapter2027::Downlink &msg,
             if ((data.has_current_round() && m_round && *m_round != data.current_round()) ||
                 (data.has_current_stage() && m_stage && *m_stage >= 4 && data.current_stage() < 3))
                 clearMatch();
+            if (data.has_is_paused())
+                m_paused = data.is_paused();
             if (data.has_current_round())
                 m_round = data.current_round();
             if (data.has_current_stage())
@@ -311,8 +408,15 @@ void MatchStateView::consumeDownlink(const ProtocolAdapter2027::Downlink &msg,
         } else if constexpr (std::is_same_v<T, robomaster2027::GlobalLogisticsStatus>) {
             m_balance = data.has_remaining_economy() ? QVariant(data.remaining_economy()) : QVariant{};
         } else if constexpr (std::is_same_v<T, robomaster2027::RobotStaticStatus>) {
-            if (data.has_robot_id())
+            if (data.has_robot_id()) {
+                if (m_selfId && *m_selfId != data.robot_id()) {
+                    m_transaction.disconnected();
+                    m_exchangeToPublish.reset();
+                    m_supplyUntil.reset();
+                    m_ammo.clear();
+                }
                 m_selfId = data.robot_id();
+            }
             if (data.has_alive_state() && (data.alive_state() == 1 || data.alive_state() == 2))
                 alive(data.alive_state() == 2);
             if (isRmul3v3() && role == LogicalRole::Heavy && data.has_max_health()) {
@@ -325,7 +429,13 @@ void MatchStateView::consumeDownlink(const ProtocolAdapter2027::Downlink &msg,
             }
         } else if constexpr (std::is_same_v<T, RobotRespawnStatus>) {
             if (isRmul3v3()) {
+                QVariant remaining;
+                if (data.is_pending_respawn == true && data.total_respawn_progress &&
+                    data.current_respawn_progress)
+                    remaining = *data.total_respawn_progress > *data.current_respawn_progress
+                        ? *data.total_respawn_progress - *data.current_respawn_progress : 0u;
                 m_respawnStatus = {
+                    {"remainingSec", remaining},
                     {"pending", value(data.is_pending_respawn)},
                     {"totalProgress", value(data.total_respawn_progress)},
                     {"currentProgress", value(data.current_respawn_progress)},
@@ -335,6 +445,7 @@ void MatchStateView::consumeDownlink(const ProtocolAdapter2027::Downlink &msg,
                 };
             }
         } else if constexpr (std::is_same_v<T, RobotDynamicStatus>) {
+            m_ammo = value(data.remaining_ammo);
             if (data.current_health)
                 alive(*data.current_health == 0);
             if (isRmul1v1()) {
@@ -366,6 +477,14 @@ void MatchStateView::consumeDownlink(const ProtocolAdapter2027::Downlink &msg,
                 !data.buff_level || !data.buff_left_time)
                 return;
             const auto until = now + std::chrono::seconds(*data.buff_left_time);
+            if (data.buff_type == 6u) {
+                if (*data.buff_level > 0 && *data.buff_left_time > 0 && m_dead != true) {
+                    m_supplyUntil = until;
+                    m_respawn.confirmOwnSupplyCard();
+                } else {
+                    m_supplyUntil.reset();
+                }
+            }
             if (data.buff_type == 2u) {
                 m_defense = *data.buff_level;
                 m_defenseUntil = until;
@@ -387,7 +506,7 @@ void MatchStateView::consumeDownlink(const ProtocolAdapter2027::Downlink &msg,
             } else if (data.penalty_type == 3u) {
                 m_restriction.redCard = true;
             } else if (data.penalty_type == 5u) {
-                m_restriction.heatStreamBlocked = true;
+                m_restriction.heatStreamBlocked = data.penalty_effect_sec != 0u;
                 m_heatUntil = until;
             }
         } else if constexpr (std::is_same_v<T, robomaster2027::RobotPosition>) {
@@ -401,6 +520,7 @@ void MatchStateView::consumeDownlink(const ProtocolAdapter2027::Downlink &msg,
             }
         }
     }, msg);
+    confirmExchange();
     expire(now);
     emit changed();
 }

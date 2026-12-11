@@ -64,6 +64,59 @@ private slots:
         QCOMPARE(view.field().value("width").toInt(), 5);
     }
 
+    void exchangesRequireAuthorityAndDoNotReplay() {
+        MatchStateView view;
+        view.applyRuleset(RulesetId::Rmul2027_3v3);
+        const auto now = std::chrono::steady_clock::now();
+        const auto feed = [&](const Wire::Downlink &data) {
+            view.consumeDownlink(data, Team::Red, LogicalRole::Infantry, now);
+        };
+        const auto submit = [&] { return view.submitExchange(LogicalRole::Infantry, AmmoCaliber::Mm17, 10, now); };
+        const auto state = [&] { return view.transactionStatus().value("state").toString(); };
+        view.setRefereeConnected(true);
+        robomaster2027::GameStatus game;
+        game.set_current_stage(4);
+        feed(game);
+        robomaster2027::RobotStaticStatus identity;
+        identity.set_robot_id(3);
+        feed(identity);
+        robomaster2027::GlobalLogisticsStatus funds;
+        funds.set_remaining_economy(30);
+        feed(funds);
+        Wire::RobotDynamicStatus dynamic;
+        dynamic.remaining_ammo = 0;
+        dynamic.current_health = 350;
+        feed(dynamic);
+        QVERIFY(!submit());
+        Wire::Buff buff;
+        buff.robot_id = 3;
+        buff.buff_type = 6;
+        buff.buff_level = 1;
+        buff.buff_left_time = 5;
+        feed(buff);
+        QVERIFY(submit());
+        QVERIFY(!view.takeExchangeForPublish(AmmoCaliber::Mm42, 10));
+        QVERIFY(view.takeExchangeForPublish(AmmoCaliber::Mm17, 10));
+        QVERIFY(!view.takeExchangeForPublish(AmmoCaliber::Mm17, 10));
+        QVERIFY(!submit());
+        funds.set_remaining_economy(20);
+        feed(funds);
+        QCOMPARE(state(), QStringLiteral("awaitingAuthority"));
+        dynamic.remaining_ammo = 10;
+        feed(dynamic);
+        QCOMPARE(state(), QStringLiteral("confirmed"));
+        QVERIFY(submit());
+        view.setRefereeConnected(false);
+        QCOMPARE(state(), QStringLiteral("unresolved"));
+        QVERIFY(!submit());
+        view.setRefereeConnected(true);
+        feed(buff);
+        feed(funds);
+        feed(dynamic);
+        QCOMPARE(state(), QStringLiteral("unresolved"));
+        QVERIFY(!submit());
+    }
+
     void duelResultAndRestrictions() {
         MatchStateView view;
         view.applyRuleset(RulesetId::Rmul2027_1v1);
@@ -92,11 +145,20 @@ private slots:
         penalty.penalty_effect_sec = 2;
         view.consumeDownlink(penalty, Team::Red, LogicalRole::Infantry, now);
         QCOMPARE(action(), QStringLiteral("blockForHeat"));
+        QVERIFY(view.presentationBlocked());
+        QCOMPARE(view.presentationRestriction().value("remainingSec").toInt(), 2);
+        view.setOrdinaryStreamLost(false);
+        QCOMPARE(action(), QStringLiteral("blockForHeat"));
         penalty.penalty_type = 1;
         view.consumeDownlink(penalty, Team::Red, LogicalRole::Infantry, now);
         QCOMPARE(action(), QStringLiteral("obscureYellowCard"));
         penalty.penalty_type = 3;
         view.consumeDownlink(penalty, Team::Red, LogicalRole::Infantry, now);
+        QCOMPARE(action(), QStringLiteral("blockRedCard"));
+        view.setRefereeConnected(false);
+        view.setOrdinaryStreamLost(true);
+        view.setOrdinaryStreamLost(false);
+        QVERIFY(view.presentationBlocked());
         QCOMPARE(action(), QStringLiteral("blockRedCard"));
         view.applyRuleset(RulesetId::Rmul2027_1v1);
         QVERIFY(!view.duel().value("result").isValid());

@@ -692,8 +692,7 @@ void MainWindow::initializeCore() {
           });
   connect(m_networkManager, &NetworkManager::refereeConnectionChanged, this,
           [this](bool connected) {
-            if (!connected && m_gameData->matchStateView()->isRmul2027())
-              m_gameData->applyRuleset(m_networkManager->rulesetId());
+            m_gameData->matchStateView()->setRefereeConnected(connected);
             syncSettingsPanelState();
           });
   connect(m_networkManager, &NetworkManager::competitionMessageReceived, this,
@@ -1300,6 +1299,26 @@ void MainWindow::setupConnections() {
     });
   }
 
+  auto *matchView = m_gameData->matchStateView();
+  const auto updateVideoRestriction = [this, matchView] {
+    if (!m_videoBackground)
+      return;
+    const auto info = matchView->presentationRestriction();
+    QString reason;
+    if (matchView->presentationBlocked()) {
+      reason = info.value("reason").toString();
+      const auto remaining = info.value("remainingSec");
+      if (remaining.isValid())
+        reason += tr(" · %1 秒").arg(remaining.toInt());
+      resetKeyboardMouseControlState(true);
+      if (m_qmlSettingsPanel && m_qmlSettingsPanel->rootObject())
+        m_qmlSettingsPanel->rootObject()->setProperty("isVideoConnected", false);
+    }
+    m_videoBackground->setRestrictionText(reason);
+  };
+  connect(matchView, &RM::MatchStateView::changed, this, updateVideoRestriction);
+  updateVideoRestriction();
+
   // --- 视频统计 ---
   if (m_videoBackground && m_videoBackground->getVideoReceiver()) {
     connect(m_videoBackground->getVideoReceiver(), &VideoReceiver::statsUpdated,
@@ -1309,7 +1328,10 @@ void MainWindow::setupConnections() {
     connect(m_videoBackground->getVideoReceiver(),
             &VideoReceiver::hevcDataReady, this,
             [this](quint16, const QByteArray &data) {
-              if (!data.isEmpty() && m_qmlSettingsPanel &&
+              if (!data.isEmpty() && m_gameData->matchStateView()->isRmul2027())
+                m_gameData->matchStateView()->setOrdinaryStreamLost(false);
+              if (!data.isEmpty() && !m_gameData->matchStateView()->presentationBlocked() &&
+                  m_qmlSettingsPanel &&
                   m_qmlSettingsPanel->rootObject()) {
                 m_qmlSettingsPanel->rootObject()->setProperty(
                     "isVideoConnected", true);
@@ -1342,7 +1364,8 @@ void MainWindow::setupConnections() {
             [this](const QImage &frame) {
               if (!frame.isNull() && m_gameData && m_gameData->matchStateView()->isRmul2027())
                 m_gameData->matchStateView()->setOrdinaryStreamLost(false);
-              if (!frame.isNull() && m_qmlSettingsPanel &&
+              if (!frame.isNull() && !m_gameData->matchStateView()->presentationBlocked() &&
+                  m_qmlSettingsPanel &&
                   m_qmlSettingsPanel->rootObject()) {
                 m_qmlSettingsPanel->rootObject()->setProperty(
                     "isVideoConnected", true);
@@ -4894,6 +4917,8 @@ void MainWindow::syncSettingsPanelState() {
     return;
   }
 
+  if (m_gameData->matchStateView()->isRmul2027())
+    return;
   const RobotData *currentRobot = m_gameData->getCurrentRobot();
   if (!currentRobot) {
     return;
@@ -5261,7 +5286,8 @@ bool MainWindow::isKeyboardMouseControlBlocked() const {
     return true;
   }
 
-  return m_gameData && !m_gameData->activePopups().isEmpty();
+  return m_gameData && (m_gameData->matchStateView()->presentationBlocked() ||
+                        !m_gameData->activePopups().isEmpty());
 }
 
 bool MainWindow::isInputEventFromClientWindow(QObject *obj) const {
@@ -8181,7 +8207,8 @@ void MainWindow::onARSettingsChanged() {
  */
 void MainWindow::onSettingsLoginRequested(const QString &robotType) {
   qDebug() << "Login requested for:" << robotType;
-  resetKeyboardMouseControlState(false);
+  resetKeyboardMouseControlState(m_networkManager &&
+      m_networkManager->rulesetId() != RM::RulesetId::Rmuc2026);
   m_exchangeHintLoginActive = true;
   applySettingsRobotSelection(robotType,
                               resolveRobotIdFromSettingsSelection(robotType));
@@ -8197,8 +8224,25 @@ void MainWindow::onCommonCommandRequested(int commandType, int param) {
                << "commandType=" << commandType << "param=" << param;
     return;
   }
-  if (m_networkManager->rulesetId() != RM::RulesetId::Rmuc2026 ||
-      !RM::ExchangeCommandPolicy::isValidRequest(commandType, param)) {
+  const auto ruleset = m_networkManager->rulesetId();
+  if (ruleset != RM::RulesetId::Rmuc2026) {
+    if (ruleset != RM::RulesetId::Rmul2027_3v3 || !m_gameData)
+      return;
+    auto *view = m_gameData->matchStateView();
+    const auto tx = view->transactionStatus();
+    const auto role = m_networkManager->currentCompetitionRole();
+    bool balanceKnown = false;
+    const int balance = tx.value("balance").toInt(&balanceKnown);
+    if (!balanceKnown || !RM::ExchangeCommandPolicy::isValidRequest(
+            ruleset, role, commandType, param, tx.value("supplyZoneActive").toBool(), balance))
+      return;
+    const auto caliber = commandType == RM::ExchangeCommandPolicy::kExchange17mmCommand
+                             ? RM::AmmoCaliber::Mm17 : RM::AmmoCaliber::Mm42;
+    if (view->submitExchange(role, caliber, param, std::chrono::steady_clock::now()))
+      m_networkManager->sendCommonCommand(commandType, param);
+    return;
+  }
+  if (!RM::ExchangeCommandPolicy::isValidRequest(commandType, param)) {
     qWarning() << "MainWindow: invalid exchange command dropped"
                << "commandType=" << commandType << "param=" << param;
     return;

@@ -14,6 +14,8 @@ private slots:
     QVERIFY(isValidRequest(three, LogicalRole::Infantry, 1, 10, true, 10));
     QVERIFY(isValidRequest(three, LogicalRole::Heavy, 2, 1, true, 10));
     QVERIFY(!isValidRequest(three, LogicalRole::Infantry, 1, 11, true, 100));
+    QVERIFY(!isValidRequest(three, LogicalRole::Heavy, 1, 10, true, 100));
+    QVERIFY(!isValidRequest(three, LogicalRole::Infantry, 2, 1, true, 100));
     QVERIFY(!isValidRequest(three, LogicalRole::Heavy, 2, 2, true, 19));
     QVERIFY(!isValidRequest(three, LogicalRole::Heavy, 2, 1, false, 10));
     QVERIFY(!isValidRequest(three, LogicalRole::Heavy, 6, 60, true, 1000));

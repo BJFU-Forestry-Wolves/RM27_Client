@@ -9,6 +9,7 @@
 #
 # 默认只启动协议服务；视频图传需要通过 --video-only 或 --video-file 显式启用。
 # 使用方法: ./run_sim.sh [选项]
+#   --ruleset VALUE      rmuc_2026 / rmul_2027_3v3 / rmul_2027_1v1
 #   --no-video           不启动视频图传模拟
 #   --video-only         只启动视频图传模拟
 #   --video-file <path>  指定视频文件并启用图传
@@ -146,6 +147,7 @@ MQTT_HOST="${RM_SIM_MQTT_HOST:-127.0.0.1}"
 MQTT_PORT="${RM_SIM_MQTT_PORT:-3333}"
 WEB_PORT="${RM_SIM_WEB_PORT:-8000}"
 SERVER_ARGS=()
+RULESET=rmuc_2026
 PIDS=()
 MQTT_DOCKER_STARTED=false
 COMPOSE_CMD=()
@@ -181,6 +183,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --web-port)
             WEB_PORT="$2"
+            shift 2
+            ;;
+        --ruleset)
+            case "${2:-}" in
+                rmuc_2026|rmul_2027_3v3|rmul_2027_1v1) RULESET="$2" ;;
+                *) log_error "无效赛项: ${2:-}"; exit 1 ;;
+            esac
+            SERVER_ARGS+=("$1" "$2")
             shift 2
             ;;
         --current-robot-id)
@@ -428,7 +438,11 @@ if [ "$START_VIDEO" = true ]; then
         echo "Command: $PYTHON_CMD -u \"$VIDEO_SENDER\" \"$VIDEO_FILE\" \"$TARGET_IP\" 3334" >> "$VIDEO_LOG"
 
         # 使用 -u 参数禁用 Python 输出缓冲
-        $PYTHON_CMD -u "$VIDEO_SENDER" "$VIDEO_FILE" "$TARGET_IP" 3334 >> "$VIDEO_LOG" 2>&1 &
+        VIDEO_PAYLOAD_ARGS=()
+        if [ "$START_SERVER" = true ] || [ "$RULESET" != rmuc_2026 ]; then
+            VIDEO_PAYLOAD_ARGS+=(1392)
+        fi
+        $PYTHON_CMD -u "$VIDEO_SENDER" "$VIDEO_FILE" "$TARGET_IP" 3334 "${VIDEO_PAYLOAD_ARGS[@]}" >> "$VIDEO_LOG" 2>&1 &
         VIDEO_PID=$!
         PIDS+=("$VIDEO_PID")
         log_info "视频图传模拟器已启动 (PID: $VIDEO_PID, target: $TARGET_IP)"

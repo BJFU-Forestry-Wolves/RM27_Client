@@ -12,9 +12,11 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 Rectangle {
     id: root
+    readonly property Item popupParent: Window.window ? Window.window.contentItem : root
 
     // 面板尺寸
     width: 300
@@ -121,6 +123,27 @@ Rectangle {
                                           && (!root.gameDataContext
                                               || root.gameDataContext.ammo42mmExchangeCount < root.ammo42mmLimit)
 
+    readonly property var supplyTransaction: root.matchView ? root.matchView.transactionStatus : ({})
+    readonly property string supplyState: root.supplyTransaction.state || ""
+    property int supplyBatches: 1
+    readonly property int supplyCost: root.supplyBatches * 10
+    readonly property string supplyStatus: {
+        const tx = root.supplyTransaction
+        if (!tx.connected) return "裁判系统未连接"
+        if (tx.state === "awaitingAuthority") return "等待裁判确认"
+        if (tx.state === "unresolved") return "上次兑换未确认"
+        if (!tx.caliber) return "当前兵种不可兑换"
+        if (!tx.inMatch) return "比赛进行中才可兑换"
+        if (!tx.supplyZoneActive) return "请激活己方补给区"
+        if (typeof tx.balance !== "number" || !tx.ammoKnown) return "等待金币和弹量同步"
+        if (tx.balance < root.supplyCost) return "余额不足"
+        return ""
+    }
+    onSupplyStateChanged: {
+        if (root.supplyState === "confirmed")
+            root.supplyBatches = 1
+    }
+
     property bool isVisible:true
 
     Rectangle {
@@ -145,16 +168,44 @@ Rectangle {
                 wrapMode: Text.WordWrap
                 text: "需激活己方补给区。每 10 金币可换 10 发 17mm 或 1 发 42mm。"
             }
+            RowLayout {
+                visible: !!root.matchView && root.matchView.isRmul3v3 && !!root.supplyTransaction.caliber
+                Button {
+                    text: "−"
+                    enabled: root.supplyBatches > 1
+                    onClicked: root.supplyBatches--
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    color: "white"
+                    text: (root.supplyTransaction.caliber === 42 ? root.supplyBatches + " 发 42mm"
+                          : root.supplyBatches * 10 + " 发 17mm") + " · " + root.supplyCost + " 金币"
+                }
+                Button {
+                    text: "+"
+                    enabled: root.supplyBatches < Math.floor(root.supplyTransaction.balance / 10)
+                    onClicked: root.supplyBatches++
+                }
+            }
             Text {
                 Layout.fillWidth: true
                 visible: !!root.matchView && root.matchView.isRmul3v3
                 color: "#d6dfec"
                 wrapMode: Text.WordWrap
-                text: {
-                    const tx = root.matchView ? root.matchView.transactionStatus : ({})
-                    const balance = typeof tx.balance === "number" ? tx.balance : "—"
-                    return "余额 " + balance + " · " +
-                           (tx.state === "awaitingAuthority" ? "等待裁判确认" : "补给区激活状态未知")
+                text: "余额 " + (typeof root.supplyTransaction.balance === "number"
+                      ? root.supplyTransaction.balance : "—") +
+                      (root.supplyStatus ? " · " + root.supplyStatus
+                       : root.supplyTransaction.state === "confirmed" ? " · 上次兑换已确认" : "")
+            }
+            Button {
+                Layout.fillWidth: true
+                visible: !!root.matchView && root.matchView.isRmul3v3
+                text: "提交兑换"
+                enabled: root.supplyStatus === ""
+                onClicked: {
+                    const heavy = root.supplyTransaction.caliber === 42
+                    root.commonCommandRequested(heavy ? 2 : 1, root.supplyBatches * (heavy ? 1 : 10))
                 }
             }
         }
@@ -400,7 +451,7 @@ Rectangle {
     Popup {
         id: confirmPopup
         // 将弹窗的视觉父对象设置为窗口，使其不受 root.visible 影响
-        parent: root.Window.window ? root.Window.window.contentItem : root
+        parent: root.popupParent
         modal: true
         Overlay.modal: Rectangle { color: "transparent" }
         Overlay.modeless: Rectangle { color: "transparent"}
@@ -518,7 +569,7 @@ Rectangle {
     Popup {
         id: successPopup
         // 将弹窗的视觉父对象设置为窗口，使其不受 root.visible 影响
-        parent: root.Window.window ? root.Window.window.contentItem : root
+        parent: root.popupParent
         modal: true
         Overlay.modal: Rectangle { color: "transparent" }
         Overlay.modeless: Rectangle { color: "transparent"}

@@ -11,7 +11,7 @@ UDP 包格式（8 字节头部）：
 └────────────┴──────────────┴──────────────┴────────────────┘
 
 用法：
-  python3 video_sender.py [视频文件] [目标IP] [目标端口]
+  python3 video_sender.py [视频文件] [目标IP] [目标端口] [HEVC 分片字节]
 
 示例：
   python3 video_sender.py testdemo.mov 127.0.0.1 3334
@@ -36,7 +36,7 @@ DEFAULT_PORT = 3334
 MTU_SIZE = 1400  # UDP 最大传输单元（留余量避免分片）
 
 
-def send_video_as_hevc_udp(video_path: str, host: str, port: int, loop: bool = True):
+def send_video_as_hevc_udp(video_path: str, host: str, port: int, loop: bool = True, max_payload_size: int = MTU_SIZE):
     """
     将视频转换为 HEVC 并通过 UDP 发送
 
@@ -55,7 +55,7 @@ def send_video_as_hevc_udp(video_path: str, host: str, port: int, loop: bool = T
     process = None
 
     print(f"[video_sender] 开始发送到 {host}:{port}")
-    print(f"[video_sender] MTU: {MTU_SIZE}")
+    print(f"[video_sender] HEVC payload: {max_payload_size}")
     print(f"[video_sender] 循环模式: {'开启' if loop else '关闭'}")
 
     try:
@@ -98,11 +98,11 @@ def send_video_as_hevc_udp(video_path: str, host: str, port: int, loop: bool = T
             if not chunk:
                 for frame_data in extractor.flush():
                     total_frame_bytes = len(frame_data)
-                    num_slices = (total_frame_bytes + MTU_SIZE - 1) // MTU_SIZE
+                    num_slices = (total_frame_bytes + max_payload_size - 1) // max_payload_size
 
                     for slice_id in range(num_slices):
-                        offset = slice_id * MTU_SIZE
-                        slice_data = frame_data[offset : offset + MTU_SIZE]
+                        offset = slice_id * max_payload_size
+                        slice_data = frame_data[offset : offset + max_payload_size]
                         header = struct.pack(
                             ">HHI", frame_id, slice_id, total_frame_bytes
                         )
@@ -126,11 +126,11 @@ def send_video_as_hevc_udp(video_path: str, host: str, port: int, loop: bool = T
 
             for frame_data in extractor.push(chunk):
                 total_frame_bytes = len(frame_data)
-                num_slices = (total_frame_bytes + MTU_SIZE - 1) // MTU_SIZE
+                num_slices = (total_frame_bytes + max_payload_size - 1) // max_payload_size
 
                 for slice_id in range(num_slices):
-                    offset = slice_id * MTU_SIZE
-                    slice_data = frame_data[offset : offset + MTU_SIZE]
+                    offset = slice_id * max_payload_size
+                    slice_data = frame_data[offset : offset + max_payload_size]
                     header = struct.pack(">HHI", frame_id, slice_id, total_frame_bytes)
                     packet = header + slice_data
                     sock.sendto(packet, (host, port))
@@ -175,7 +175,7 @@ def send_video_as_hevc_udp(video_path: str, host: str, port: int, loop: bool = T
 def main():
     # 解析命令行参数
     if len(sys.argv) < 2:
-        print("用法: python3 video_sender.py <视频文件> [目标IP] [目标端口]")
+        print("用法: python3 video_sender.py <视频文件> [目标IP] [目标端口] [HEVC 分片字节]")
         print("示例: python3 video_sender.py testdemo.mov 127.0.0.1 3334")
         sys.exit(1)
 
@@ -188,7 +188,10 @@ def main():
     print(f"[video_sender] 目标地址: {host}:{port}")
     print()
 
-    send_video_as_hevc_udp(video_path, host, port)
+    max_payload_size = int(sys.argv[4]) if len(sys.argv) > 4 else MTU_SIZE
+    if not 1 <= max_payload_size <= 65507 - 8:
+        sys.exit("Invalid UDP video fragment payload size")
+    send_video_as_hevc_udp(video_path, host, port, max_payload_size=max_payload_size)
 
 
 if __name__ == "__main__":

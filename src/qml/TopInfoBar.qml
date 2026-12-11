@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 /**
  * @file TopInfoBar.qml
  * @brief 顶部信息栏组件
@@ -741,7 +743,7 @@ Item {
                                 delegate: Rectangle {
                                     id: gauge
                                     required property int index
-                                    readonly property var progress: index === 0 ? zone.modelData.redProgress : zone.modelData.blueProgress
+                                    readonly property var progress: gauge.index === 0 ? zone.modelData.redProgress : zone.modelData.blueProgress
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 4
                                     color: "#3b4451"

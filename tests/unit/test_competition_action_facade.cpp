@@ -32,6 +32,7 @@ void keyboardGateAndSchedule() {
     CHECK(facade.submitKeyboard(pressed, 0)->keyboard == 0x12);
     CHECK(!facade.submitKeyboard({2, -3, 5, true, true, true, 0x1000012u}, 1000));
     CHECK(!facade.submitKeyboard({4, 1, -1, true, false, true, 0x1000032u}, 13332));
+    CHECK(facade.keyboardDelayUs(13000) == 333);
     CHECK(!facade.flushKeyboard(-1));
     CHECK(!facade.flushKeyboard(13332));
     const auto combined = facade.flushKeyboard(13333);
@@ -94,8 +95,13 @@ void commandsAndLimits() {
     selection.shooter = 1;
     CHECK(facade.allowCommonCommand(1, 0));
     CHECK(!facade.allowPerformanceSelection(selection, 99999));
+    CHECK(!facade.allowPerformanceSelection(selection, 100000));
+    facade.setContext(context(GameStage::PREPARATION));
     CHECK(facade.allowPerformanceSelection(selection, 100000));
-    CHECK(!facade.allowCommonCommand(3, 199999));
+    CHECK(!facade.allowPerformanceSelection(selection, 199999));
+    selection.shooter = 3;
+    CHECK(!facade.allowPerformanceSelection(selection, 200000));
+    facade.setContext(context());
     CHECK(facade.allowCommonCommand(3, 200000));
 
     facade.setContext(context(GameStage::BATTLE, LogicalRole::Sentry));
@@ -107,7 +113,7 @@ void commandsAndLimits() {
     selection.sentry_control = 1;
     CHECK(!facade.allowPerformanceSelection(selection, 0));
     selection.sentry_control = 0;
-    CHECK(facade.allowPerformanceSelection(selection, 0));
+    CHECK(!facade.allowPerformanceSelection(selection, 0));
 
     facade.setContext(context(GameStage::BATTLE, LogicalRole::Infantry, RulesetId::Rmul2027_1v1));
     for (std::uint32_t cmd = 1; cmd <= 6; ++cmd)
